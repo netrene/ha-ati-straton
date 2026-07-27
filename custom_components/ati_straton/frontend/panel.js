@@ -19,6 +19,15 @@ const TPL = {
   sunrise: [[0, 0], [0.08, 10], [0.15, 25], [0.23, 45], [0.31, 60], [0.69, 60], [0.85, 30], [1, 0]],
   natur: [[0, 0], [0.16, 25], [0.32, 50], [0.44, 65], [0.52, 68], [0.6, 60], [0.76, 45], [0.92, 20], [1, 0]],
 };
+// Snapping steps (editor-ui-spec.md §10). On a finger the snap is worth more
+// than with a mouse — the imprecise touch lands on 14:00 instead of 14:03.
+const GRIDS = {
+  frei: { label: "frei", t: 0, v: 0 },
+  "15": { label: "15 min · 5 %", t: 900, v: 5 },
+  "30": { label: "30 min · 5 %", t: 1800, v: 5 },
+  "60": { label: "1 h · 10 %", t: 3600, v: 10 },
+};
+const HISTORY_DEPTH = 40;
 const TPL_META = [
   ["plateau", "Plateau", "Anlauf → langes Plateau → Abstieg. SPS, Mixed."],
   ["bolus", "Bolus", "2-h-Block am Start, langer Auslauf. SPS."],
@@ -60,6 +69,45 @@ class ATIStratonProgramPanel extends HTMLElement {
     this._blinking = null; // externalId of the section currently lit up
     this._preview = false; // live preview running (lamp follows the editor)
     this._previewTime = null; // previewed time of day, in seconds
+    // Selection: ONE source. `_sel` is the anchor (-1 = nothing selected, which
+    // deliberately is not 0 — otherwise the first point is selected without
+    // anyone selecting it). `_selection` holds the picked indices; everything
+    // else is a read view on these two (editor-ui-spec.md §7).
+    this._selection = new Set();
+    this._multi = false; // multi-select mode
+    this._grid = "frei"; // snapping, see GRIDS
+    this._origin = null; // origins of a running group move (§8)
+    this._delta = { t: 0, v: 0 }; // total delta from those origins
+    this._history = []; // undo stack, depth HISTORY_DEPTH (§11)
+  }
+
+  // ---- selection helpers (read views on _sel + _selection) ----
+  _select(i) {
+    this._sel = i;
+    this._selection = new Set(i >= 0 ? [i] : []);
+    this._endGroupDrag();
+  }
+  _toggleSelected(i) {
+    if (this._selection.has(i)) {
+      this._selection.delete(i);
+      if (this._sel === i) this._sel = this._selection.size ? [...this._selection][0] : -1;
+    } else {
+      this._selection.add(i);
+      this._sel = i; // last touched point becomes the anchor
+    }
+    this._endGroupDrag();
+  }
+  _selectAll() {
+    this._selection = new Set(this._editNodes().map((_, i) => i));
+    if (this._sel < 0 && this._selection.size) this._sel = 0;
+    this._endGroupDrag();
+  }
+  _clearSelection() {
+    // Falls back to the anchor, not to "nothing" — otherwise the point one was
+    // just editing disappears from the editor (§7).
+    this._multi = false;
+    this._selection = new Set(this._sel >= 0 ? [this._sel] : []);
+    this._endGroupDrag();
   }
 
   set hass(hass) {
@@ -75,12 +123,19 @@ class ATIStratonProgramPanel extends HTMLElement {
     this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
     this.shadowRoot.addEventListener("change", (e) => this._onChange(e));
     this.shadowRoot.addEventListener("input", (e) => this._onInput(e));
+    this._keyHandler = (e) => this._onKey(e);
+    window.addEventListener("keydown", this._keyHandler);
     this._render();
     this._timer = setInterval(() => {
       if (this._hass && !this._loading && !this._dirty) this._load();
     }, 10000);
   }
-  disconnectedCallback() { if (this._timer) clearInterval(this._timer); this._timer = null; }
+  disconnectedCallback() {
+    if (this._timer) clearInterval(this._timer);
+    this._timer = null;
+    if (this._keyHandler) window.removeEventListener("keydown", this._keyHandler);
+    this._stopPreview(); // never leave the lamp previewing when the panel closes
+  }
 
   async _load() {
     if (!this._hass) return;
@@ -129,6 +184,116 @@ class ATIStratonProgramPanel extends HTMLElement {
     this._sel = -1;
     this._dirty = false;
   }
+  // ---- grid / snapping (§10) ----
+  _gridT() { const g = GRIDS[this._grid]; return g ? g.t : 0; }
+  _gridV() { const g = GRIDS[this._grid]; return g ? g.v : 0; }
+  _snapT(v) { const s = this._gridT(); return s ? Math.round(v / s) * s : v; }
+  _snapV(v) { const s = this._gridV(); return s ? Math.round(v / s) * s : v; }
+
+  // ---- history (§11): depth 40, remembers every group it touched ----
+  _snapshot() {
+    if (!this._edit) return;
+    this._history.push({
+      tid: this._edit.tid,
+      nodes: JSON.parse(JSON.stringify(this._edit.nodes)),
+    });
+    if (this._history.length > HISTORY_DEPTH) this._history.shift();
+  }
+  _undo() {
+    const last = this._history.pop();
+    if (!last) return;
+    this._edit = { tid: last.tid, nodes: last.nodes };
+    this._timelineId = last.tid;
+    this._sel = Math.min(this._sel, last.nodes.length - 1);
+    this._selection = new Set(this._sel >= 0 ? [this._sel] : []);
+    this._endGroupDrag();
+    this._dirty = this._history.length > 0;
+    this._render();
+  }
+
+  // ---- group move (§8): delta from the ORIGIN, never incremental ----
+  _beginGroupDrag() {
+    if (this._origin) return;
+    const nodes = this._editNodes();
+    this._origin = new Map();
+    for (const i of this._selection) {
+      const n = nodes[i];
+      if (n) this._origin.set(i, { time: Number(n.time) || 0, value: Number(n.value) || 0 });
+    }
+    this._delta = { t: 0, v: 0 };
+    this._snapshot();
+  }
+  _endGroupDrag() {
+    this._origin = null;
+    this._delta = { t: 0, v: 0 };
+  }
+
+  /**
+   * Move every selected point by the accumulated delta, measured from the
+   * origins. Incremental application would pile up clamping errors: push the
+   * selection against the edge of the day and back, and the spacing *within*
+   * the selection is gone — the points stick together at the border.
+   */
+  _applyGroupDelta(addT, addV) {
+    const nodes = this._editNodes();
+    if (!this._origin || !this._origin.size) return;
+    this._delta.t += addT;
+    this._delta.v += addV;
+
+    // First snap, then clamp — the other way round a clamped point lands off-grid.
+    // Snapping applies to the ANCHOR's resulting position, not to the raw delta:
+    // snapping the delta alone would keep an off-grid point off-grid forever,
+    // and snapping every point on its own would tear the selection apart.
+    const anchor = this._origin.get(this._sel) || [...this._origin.values()][0];
+    let dt = this._delta.t;
+    let dv = this._delta.v;
+    if (this._gridT()) dt = this._snapT(anchor.time + dt) - anchor.time;
+    if (this._gridV()) dv = this._snapV(anchor.value + dv) - anchor.value;
+
+    // The allowed window is the intersection over all selected points; only
+    // neighbours that are NOT selected count, so the selection stays rigid.
+    let loT = -Infinity, hiT = Infinity, loV = -Infinity, hiV = Infinity;
+    for (const [i, o] of this._origin) {
+      const n = nodes[i];
+      if (!n) continue;
+      if (n.type === "first" || n.type === "last") { loT = 0; hiT = 0; } // day edges are time-locked
+      if (!this._selection.has(i - 1) && nodes[i - 1]) {
+        loT = Math.max(loT, (Number(nodes[i - 1].time) || 0) + 60 - o.time);
+      } else if (!nodes[i - 1]) {
+        loT = Math.max(loT, -o.time);
+      }
+      if (!this._selection.has(i + 1) && nodes[i + 1]) {
+        hiT = Math.min(hiT, (Number(nodes[i + 1].time) || 86400) - 60 - o.time);
+      } else if (!nodes[i + 1]) {
+        hiT = Math.min(hiT, 86400 - o.time);
+      }
+      loV = Math.max(loV, -o.value);
+      hiV = Math.min(hiV, 100 - o.value);
+    }
+    dt = Math.max(loT, Math.min(hiT, dt));
+    dv = Math.max(loV, Math.min(hiV, dv));
+
+    for (const [i, o] of this._origin) {
+      const n = nodes[i];
+      if (!n) continue;
+      if (n.type !== "first" && n.type !== "last") {
+        n.time = Math.round(o.time + dt);
+        n.time_label = this._secToHHMM(n.time);
+      }
+      n.value = Math.max(0, Math.min(100, Math.round((o.value + dv) * 10) / 10));
+    }
+    this._dirty = true;
+    this._pushPreview();
+    this._render();
+  }
+
+  _nudge(field, dir) {
+    if (!this._selection.size) return;
+    this._beginGroupDrag();
+    if (field === "time") this._applyGroupDelta(dir * (this._gridT() || 900), 0);
+    else this._applyGroupDelta(0, dir * (this._gridV() || 5));
+  }
+
   _editNodes() { return this._edit ? this._edit.nodes : []; }
   _selNode() {
     const nodes = this._editNodes();
@@ -145,7 +310,33 @@ class ATIStratonProgramPanel extends HTMLElement {
     }
   }
 
+  _onKey(event) {
+    if (!this._edit || !this._selection.size) return;
+    if (this._view !== "program") return;
+    const map = {
+      ArrowLeft: ["time", -1], ArrowRight: ["time", 1],
+      ArrowUp: ["value", 1], ArrowDown: ["value", -1],
+    };
+    const hit = map[event.key];
+    if (hit) {
+      event.preventDefault();
+      this._nudge(hit[0], hit[1]);
+      return;
+    }
+    if (event.key === "Delete" || event.key === "Backspace") {
+      event.preventDefault();
+      this._deleteSelected();
+    }
+  }
+
   _onChange(event) {
+    const grid = event.target.closest('select[name="grid"]');
+    if (grid) {
+      this._grid = grid.value;
+      this._endGroupDrag();
+      this._render();
+      return;
+    }
     const select = event.target.closest('select[name="program"]');
     if (select) {
       this._entryId = select.value;
@@ -197,7 +388,10 @@ class ATIStratonProgramPanel extends HTMLElement {
       this._edit = null; this._sel = -1; this._dirty = false;
       this._render();
     } else if (a === "node") {
-      this._sel = Number(btn.dataset.i); this._render();
+      const i = Number(btn.dataset.i);
+      if (this._multi) this._toggleSelected(i);
+      else this._select(i);
+      this._render();
     } else if (a === "adj") {
       this._adjust(btn.dataset.field, Number(btn.dataset.d));
     } else if (a === "addpoint") {
@@ -233,7 +427,40 @@ class ATIStratonProgramPanel extends HTMLElement {
       this._backup();
     } else if (a === "preview-toggle") {
       this._togglePreview();
+    } else if (a === "multi-on") {
+      this._multi = true;
+      if (this._sel >= 0) this._selection = new Set([this._sel]);
+      this._render();
+    } else if (a === "multi-off" || a === "sel-clear") {
+      this._clearSelection();
+      this._render();
+    } else if (a === "sel-all") {
+      this._selectAll();
+      this._render();
+    } else if (a === "nudge") {
+      this._nudge(btn.dataset.field, Number(btn.dataset.d));
+    } else if (a === "del-selected") {
+      this._deleteSelected();
+    } else if (a === "undo") {
+      this._undo();
     }
+  }
+
+  /** Delete every picked point — the locked day edges stay (§11). */
+  _deleteSelected() {
+    const nodes = this._editNodes();
+    const doomed = [...this._selection]
+      .filter((i) => nodes[i] && nodes[i].type !== "first" && nodes[i].type !== "last")
+      .sort((a, b) => b - a);
+    if (!doomed.length) return;
+    this._snapshot();
+    for (const i of doomed) nodes.splice(i, 1);
+    this._finalize(nodes);
+    this._sel = -1;
+    this._selection = new Set();
+    this._endGroupDrag();
+    this._dirty = true;
+    this._render();
   }
 
   // ----- live preview (transient: the lamp follows along, nothing is stored) -----
@@ -573,7 +800,9 @@ class ATIStratonProgramPanel extends HTMLElement {
       `<button class="tab ${String(t.id) === String(timeline.id) ? "active" : ""}" data-action="tab" data-id="${this._esc(String(t.id))}">${this._esc(t.name || t.id)}</button>`).join("");
     const nodes = this._editNodes();
     const sel = this._selNode();
-    const active = sel ? sel.color : this._activeColor(nodes);
+    const gridOpts = Object.keys(GRIDS)
+      .map((k) => `<option value="${k}" ${k === this._grid ? "selected" : ""}>${this._esc(GRIDS[k].label)}</option>`)
+      .join("");
     return `
       <div class="tabs">${tabs}</div>
       <section class="card pad readonly-note">
@@ -584,16 +813,67 @@ class ATIStratonProgramPanel extends HTMLElement {
       </section>
       <section class="card">
         <div class="curve-head"><span class="label" style="margin:0">Kurve · ${this._esc(timeline.name || "Gruppe")}</span>
-          <span class="chip ${timeline.active !== false ? "ok" : "off"}">${timeline.active !== false ? "Aktiv" : "Inaktiv"}</span></div>
+          <span class="curve-tools">
+            <label class="gsel">Raster
+              <select name="grid" aria-label="Raster">${gridOpts}</select></label>
+            <button class="btn" data-action="undo" ${this._history.length ? "" : "disabled"} title="Rückgängig">↶</button>
+            <span class="chip ${timeline.active !== false ? "ok" : "off"}">${timeline.active !== false ? "Aktiv" : "Inaktiv"}</span>
+          </span></div>
         ${this._previewBar()}
-        <div class="curve">${this._curve(timeline, nodes)}</div>
+        <div class="curve">${this._curve(timeline, nodes)}${this._arrowPad()}</div>
+        ${this._selectionBar()}
         ${this._pointEditor(sel)}
       </section>
       ${this._tools(program)}
       <section class="card pad">
-        <p class="label" style="margin-top:0">Aktuelles Spektrum</p>
-        ${active ? this._spectrum(active) : `<div class="muted">Kein Spektrum.</div>`}
+        <p class="label" style="margin-top:0">Spektrum</p>
+        ${this._spectrumPanel()}
       </section>`;
+  }
+
+  /** Footer of the selection mode (§7) — multi-select must not depend on a mouse. */
+  _selectionBar() {
+    const n = this._selection.size;
+    if (!this._multi) {
+      return `<div class="selbar">
+        <button class="btn" data-action="multi-on">Mehrere wählen</button>
+        <span class="muted">Punkt antippen zum Bearbeiten.</span>
+      </div>`;
+    }
+    return `<div class="selbar on">
+      <button class="btn primary" data-action="multi-off">Fertig</button>
+      <button class="btn" data-action="sel-all">Alle</button>
+      <span class="selcount">${n} ${n === 1 ? "Punkt" : "Punkte"}</span>
+      <span class="spacer"></span>
+      <span class="stepper-row"><span class="sl">Zeit</span>
+        <button class="sbtn" data-action="nudge" data-field="time" data-d="-1">−</button>
+        <button class="sbtn" data-action="nudge" data-field="time" data-d="1">+</button></span>
+      <span class="stepper-row"><span class="sl">%</span>
+        <button class="sbtn" data-action="nudge" data-field="value" data-d="-1">−</button>
+        <button class="sbtn" data-action="nudge" data-field="value" data-d="1">+</button></span>
+      <button class="btn danger" data-action="del-selected" ${n ? "" : "disabled"}>🗑 ${n} löschen</button>
+      <button class="btn" data-action="sel-clear">Auswahl aufheben</button>
+    </div>`;
+  }
+
+  /**
+   * Floating pad over the curve, only while several points are picked (§9).
+   * The touch counterpart to precise dragging: a finger does not hit 5 %,
+   * four arrows do.
+   */
+  _arrowPad() {
+    if (!this._multi || !this._selection.size) return "";
+    const n = this._selection.size;
+    return `
+      <div class="arrowpad">
+        <button class="pbtn up" data-action="nudge" data-field="value" data-d="1" aria-label="Höher">▲</button>
+        <div class="arrowpad-mid">
+          <button class="pbtn" data-action="nudge" data-field="time" data-d="-1" aria-label="Früher">◀</button>
+          <span class="arrowpad-n">${n} ${n === 1 ? "Punkt" : "Punkte"}</span>
+          <button class="pbtn" data-action="nudge" data-field="time" data-d="1" aria-label="Später">▶</button>
+        </div>
+        <button class="pbtn down" data-action="nudge" data-field="value" data-d="-1" aria-label="Tiefer">▼</button>
+      </div>`;
   }
 
   _pointEditor(sel) {
@@ -643,10 +923,17 @@ class ATIStratonProgramPanel extends HTMLElement {
     const nowX = X(this._nowSeconds());
     const grid = [0, 25, 50, 75, 100].map((t) => { const y = Y(t); return `<line class="grid" x1="${pl}" y1="${y}" x2="${W - pr}" y2="${y}"/><text class="axis" x="8" y="${y + 4}">${t}</text>`; }).join("");
     const xax = [0, 6, 12, 18, 24].map((h) => { const x = pl + (h / 24) * iw; return `<text class="axis" text-anchor="middle" x="${x}" y="${H - 10}">${String(h).padStart(2, "0")}</text>`; }).join("");
+    // Selected points get a ring, the anchor a second one further out: size
+    // alone does not read with eight points, and one must see what single
+    // actions refer to (§7).
     const dots = pts.map((p, i) => {
       const c = (p.n.color && p.n.color.bgColor) || line;
-      const isSel = i === this._sel;
-      return `<circle class="node ${isSel ? "sel" : ""}" data-action="node" data-i="${i}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${isSel ? 9 : 5.5}" fill="${this._esc(c)}"/>`;
+      const picked = this._selection.has(i);
+      const anchor = i === this._sel;
+      const rings =
+        (picked ? `<circle class="ring" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="9"/>` : "") +
+        (anchor ? `<circle class="ring anchor" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="12.5"/>` : "");
+      return `${rings}<circle class="node ${anchor ? "sel" : ""}" data-action="node" data-i="${i}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${anchor ? 7 : 5.5}" fill="${this._esc(c)}"/>`;
     }).join("");
     return `
       <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Tageskurve">
@@ -658,21 +945,46 @@ class ATIStratonProgramPanel extends HTMLElement {
       </svg>`;
   }
 
-  _spectrum(color) {
+  /**
+   * Spectrum with real numbers (§6). Two states, told apart by the header:
+   * a selected point shows *its* spectrum, otherwise the live output.
+   *
+   * No channel values come over the socket — only temperatures and intensity
+   * changes. So the output is computed here: palette value × interpolated
+   * level ÷ 100. That works without a lamp, too.
+   */
+  _spectrumPanel() {
+    const nodes = this._editNodes();
+    const sel = this._selNode();
+    const at = sel
+      ? Number(sel.time) || 0
+      : this._preview && this._previewTime != null
+      ? this._previewTime
+      : this._nowSeconds();
+    const level = sel ? Number(sel.value) || 0 : this._interpValue(nodes, at);
+    const color = sel ? sel.color : this._colorAt(nodes, at);
+    if (!color) return `<div class="muted">Kein Spektrum.</div>`;
     const values = (color.values || []).slice().sort((a, b) => (a.sort || 0) - (b.sort || 0));
     if (!values.length) return `<div class="muted">Keine Kanalwerte.</div>`;
+
     const bars = values.map((v) => {
-      const pct = Math.max(0, Math.min(100, (Number(v.value) || 0) / 2.55));
+      const out = Math.round(((Number(v.value) || 0) * level) / 100);
+      const pct = Math.max(0, Math.min(100, out / 2.55));
       const col = CHANNEL_COLORS[v.name] || "var(--acc)";
-      return `<div class="chan"><span class="cn">${this._esc(channelLabel(v.name))}</span>
-        <span class="track"><span class="cfill" style="width:${pct}%;background:${col}"></span></span>
-        <span class="cv">${v.value ?? "–"}</span></div>`;
+      return `<div class="ch">
+          <span class="ch-v">${out}</span>
+          <span class="ch-bar"><span class="ch-fill" style="height:${pct}%;background:${col}"></span></span>
+          <span class="ch-n">${this._esc(channelLabel(v.name))}</span>
+        </div>`;
     }).join("");
+    const head = sel
+      ? `<span class="sp-state">PUNKT · ${this._esc(this._secToHHMM(at))}</span>`
+      : `<span class="sp-state live"><i></i>LIVE · ${this._esc(this._secToHHMM(at))}</span>`;
     return `
-      <div class="row compact"><span class="dot" style="background:${this._esc(color.bgColor || "var(--acc)")}"></span>
-        <div class="row-main"><div class="row-name">${this._esc(color.name || "Spektrum")}</div>
-          <div class="row-sub">Kanalwerte 0–255</div></div></div>
-      <div class="spectrum">${bars}</div>`;
+      <div class="sp-head">${head}
+        <span class="sp-pal"><span class="dot" style="background:${this._esc(color.bgColor || "var(--acc)")}"></span>
+          ${this._esc(color.name || "Spektrum")} · ${this._fmt(level)} %</span></div>
+      <div class="channels">${bars}</div>`;
   }
 
   // ----- tools (templates) -----
@@ -999,12 +1311,6 @@ class ATIStratonProgramPanel extends HTMLElement {
   }
 
   // ---------- helpers ----------
-  _activeColor(nodes) {
-    const now = this._nowSeconds();
-    let active = nodes[0];
-    for (const n of nodes) if ((Number(n.time) || 0) <= now) active = n;
-    return active && active.color;
-  }
   _nowSeconds() { const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds(); }
   _secToHHMM(sec) {
     let s = Math.max(0, Math.min(86400, Math.round(Number(sec) || 0)));
@@ -1088,6 +1394,40 @@ class ATIStratonProgramPanel extends HTMLElement {
       .tile-l { display: block; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
       .tile-v { display: block; margin-top: 6px; font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
       .tile-g { display: block; margin-top: 4px; font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+      .curve-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .gsel { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+      .gsel select { min-height: 32px; padding: 0 8px; }
+      .ring { fill: none; stroke: var(--text); stroke-width: 1.5; opacity: .55; }
+      .ring.anchor { stroke: var(--acc); stroke-width: 2; opacity: .9; }
+      .curve { position: relative; }
+      /* arrow pad floats over the curve, centred (§9) */
+      .arrowpad { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); z-index: 2;
+        display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 10px;
+        border-radius: 13px; border: 1px solid var(--border); background: color-mix(in srgb, var(--card) 82%, transparent);
+        backdrop-filter: blur(4px); box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+      .arrowpad-mid { display: flex; align-items: center; gap: 8px; }
+      .arrowpad-n { font-size: 12px; font-weight: 650; min-width: 68px; text-align: center; }
+      .pbtn { width: 34px; height: 30px; border: 1px solid var(--border-strong); border-radius: 8px;
+        background: var(--card); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+      .pbtn:hover { border-color: var(--acc); }
+      .selbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 16px;
+        border-top: 1px solid var(--border); }
+      .selbar.on { background: var(--acc-soft); }
+      .selbar .spacer { flex: 1 1 auto; }
+      .selcount { font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
+      /* spectrum: value above, bar, channel below (§6) */
+      .sp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+      .sp-state { font-size: 12px; font-weight: 700; letter-spacing: .6px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+      .sp-state.live { color: var(--good); }
+      .sp-state.live i { width: 8px; height: 8px; border-radius: 50%; background: var(--good); display: inline-block; }
+      .sp-pal { font-size: 12.5px; color: var(--muted); display: inline-flex; align-items: center; gap: 7px; }
+      .channels { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; align-items: end; }
+      .ch { display: flex; flex-direction: column; align-items: center; gap: 5px; }
+      .ch-v { font-size: 12.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
+      .ch-bar { width: 100%; height: 76px; border-radius: 6px; background: var(--card2); border: 1px solid var(--border);
+        display: flex; align-items: flex-end; overflow: hidden; }
+      .ch-fill { width: 100%; border-radius: inherit; }
+      .ch-n { font-size: 11px; font-family: ui-monospace, monospace; color: var(--muted); }
       .pv { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 16px 4px; padding: 11px 13px;
         border: 1px solid var(--border); border-radius: 11px; background: var(--card2); }
       .pv.on { border-color: color-mix(in srgb, var(--acc) 55%, transparent); background: var(--acc-soft); }
