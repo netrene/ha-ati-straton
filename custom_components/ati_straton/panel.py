@@ -25,7 +25,7 @@ PANEL_COMPONENT_NAME = "ati-straton-program-panel"
 PANEL_ICON = "mdi:chart-bell-curve"
 PANEL_TITLE = "ATI Straton"
 # Bump on every panel.js change to bust the browser cache and re-register.
-PANEL_VERSION = "0.10.0"
+PANEL_VERSION = "0.11.0"
 PANEL_FILE = "frontend/panel.js"
 PANEL_MODULE_URL = f"/ati_straton/panel-{PANEL_VERSION}.js"
 
@@ -318,36 +318,40 @@ def _timezone_name(timeinfo: dict[str, Any]) -> str | None:
 
 
 def _lamps_payload(data: Any) -> list[dict[str, Any]]:
-    """Return the lamp topology (master first, then linked slaves)."""
+    """Return the lamp topology with each lamp's sections.
+
+    Roles come from ``/api/info.isMaster`` (never guessed), sections from the
+    model's LED count — so a Flex 51 shows one and a Pro 204 shows four. The
+    group a section is wired to travels along as secondary information; it can
+    be reassigned, the index cannot.
+    """
+    local = str(data.device_id) if data.device_id else None
     lamps: list[dict[str, Any]] = []
-    master_id = str(data.device_id) if data.device_id else None
-    if master_id:
+    for serial in data.lamp_serials:
+        sections = []
+        for index in range(data.lamp_section_count(serial)):
+            external_id = f"{serial}:{index}"
+            sections.append(
+                {
+                    "index": index,
+                    "label": f"Sektion {index + 1}",
+                    "group": data.group_for_spot(external_id),
+                    "external_id": external_id,
+                }
+            )
         lamps.append(
             {
-                "serial": master_id,
-                "role": "Master",
-                "type": data.device_type,
-                "sw": data.sw_version,
-                "ip": None,
+                "serial": serial,
+                "role": data.lamp_role(serial),
+                "type": data.lamp_device_type(serial),
+                "sw": data.lamp_sw_version(serial),
+                "ip": data.lamp_ip(serial),
+                "is_local": serial == local,
+                "sections": sections,
             }
         )
-    for device in data.devices:
-        serial = first_present(device, "externalId")
-        if serial is None:
-            continue
-        sw = None
-        version = first_present(device, "swVersion")
-        if isinstance(version, dict):
-            sw = first_present(version, "number")
-        lamps.append(
-            {
-                "serial": str(serial),
-                "role": "Slave",
-                "type": first_present(device, "deviceType") or data.device_type,
-                "sw": sw,
-                "ip": first_present(device, "ip"),
-            }
-        )
+    # Master first, local lamp next — keeps the layout stable.
+    lamps.sort(key=lambda lamp: (lamp["role"] != "Master", not lamp["is_local"]))
     return lamps
 
 

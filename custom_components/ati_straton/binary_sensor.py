@@ -129,3 +129,8 @@ class ATIStratonSpotOnlineBinarySensor(ATIStratonSpotEntity, BinarySensorEntity)
             return None
         value: Any = spot.get("online")
         return bool(value) if value is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the group this section is currently assigned to."""
+        return {"group": self.spot_group}

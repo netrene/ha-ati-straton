@@ -8,7 +8,9 @@ const CHANNEL_COLORS = {
   UV: "#7c4dff", V: "#a341e0", RB: "#2f5bff", B: "#1e9bf0",
   LC: "#22c1d6", C: "#22c1d6", W: "#c9d4dc", R: "#ff5a5a",
 };
-const SECTIONS = ["Links", "Mitte", "rechts"];
+// Sections come from the backend per lamp (count derived from the model), so a
+// Flex 51 shows one and a Pro 204 four. Never hardcode group names here — the
+// group a section is wired to can change, its index cannot.
 // Curve templates: normalized [time 0..1, value %]. Adapted from the app mockup.
 const TPL = {
   plateau: [[0, 0], [0.1, 30], [0.2, 60], [0.82, 60], [0.91, 30], [1, 0]],
@@ -339,26 +341,36 @@ class ATIStratonProgramPanel extends HTMLElement {
   _sektionen(program) {
     const lamps = program.lamps || [];
     if (!lamps.length) return "";
-    const spotTemp = (serial, idx) => {
+    const spotTemp = (externalId) => {
       const s = (program.spots || []).find(
-        (sp) => String(sp.external_id) === `${serial}:${idx}`
+        (sp) => String(sp.external_id) === externalId
       );
       return s && s.temperature != null ? `${this._fmt(s.temperature)}°` : "–";
     };
-    const spotOnline = (serial) =>
-      (program.spots || []).some((sp) => String(sp.external_id).split(":")[0] === serial && sp.online);
+    // "reachable": the lamp we talk to always is; for the others a reading counts.
+    const reachable = (l) =>
+      l.is_local ||
+      (program.spots || []).some(
+        (sp) =>
+          String(sp.external_id).split(":")[0] === l.serial &&
+          (sp.temperature != null || sp.online)
+      );
     const blocks = lamps.map((l) => {
       const meta = [
         "#" + this._esc(l.serial),
         l.sw ? "SW " + this._esc(l.sw) : "",
         l.ip ? this._esc(l.ip) : "",
       ].filter(Boolean).join(" · ");
-      const tiles = SECTIONS.map((name, i) => `
-        <div class="tile"><span class="tile-l">${name}</span><span class="tile-v">${spotTemp(l.serial, i)}</span></div>`).join("");
+      const tiles = (l.sections || []).map((s) => `
+        <div class="tile">
+          <span class="tile-l">${this._esc(s.label)}</span>
+          <span class="tile-v">${spotTemp(s.external_id)}</span>
+          ${s.group ? `<span class="tile-g">${this._esc(s.group)}</span>` : ""}
+        </div>`).join("");
       return `
         <div class="lamp">
           <div class="lamp-head">
-            <span class="ldot ${spotOnline(l.serial) ? "on" : "off"}"></span>
+            <span class="ldot ${reachable(l) ? "on" : "off"}"></span>
             <strong>${this._esc(l.role)}</strong> <span class="muted">${this._esc(l.type || "Straton Flex")}</span>
           </div>
           <div class="lamp-meta">${meta}</div>
@@ -367,7 +379,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     }).join("");
     return `
       <section class="card pad">
-        <p class="label" style="margin:0 0 12px">Sektionen · ${lamps.length} Lampen</p>
+        <p class="label" style="margin:0 0 12px">Lampen &amp; Sektionen</p>
         <div class="lamps">${blocks}</div>
       </section>`;
   }
@@ -830,10 +842,13 @@ class ATIStratonProgramPanel extends HTMLElement {
       .ldot { width: 11px; height: 11px; border-radius: 50%; background: var(--muted); }
       .ldot.on { background: var(--good); } .ldot.off { background: var(--warn); }
       .lamp-meta { margin: 4px 0 10px 20px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-      .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-      .tile { background: var(--card2); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
-      .tile-l { display: block; font-size: 13px; color: var(--muted); }
+      /* auto-fit: one section on a Flex 51, four on a Pro 204 — labels must stay
+         fully readable, so tiles wrap instead of clipping the text. */
+      .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+      .tile { background: var(--card2); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; min-width: 0; }
+      .tile-l { display: block; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
       .tile-v { display: block; margin-top: 6px; font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+      .tile-g { display: block; margin-top: 4px; font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
       /* editor */
       .tabs { display: flex; gap: 6px; overflow-x: auto; }
       .tab { white-space: nowrap; border: 1px solid var(--border); background: var(--card); color: var(--muted); font: inherit; font-weight: 650; font-size: 13px; padding: 8px 15px; border-radius: 999px; cursor: pointer; }

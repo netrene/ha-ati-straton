@@ -372,6 +372,7 @@ class ATIStratonSpotTemperatureSensor(ATIStratonSpotEntity, SensorEntity):
         """Return spot metadata."""
         spot = self.spot or {}
         return {
+            "group": self.spot_group,
             "name": spot.get("name"),
             "external_id": spot.get("externalId"),
             "custom_name": spot.get("customName"),

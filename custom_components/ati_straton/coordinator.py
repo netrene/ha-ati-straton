@@ -54,6 +54,144 @@ class ATIStratonData:
         return str(value) if value not in (None, "") else None
 
     @property
+    def is_master(self) -> bool | None:
+        """Return whether the *local* lamp is the master.
+
+        Source of truth is ``GET /api/info.isMaster`` — the firmware assigns the
+        role and only reports it. Never infer it from "this is the lamp we talk
+        to": connecting to the slave returns ``isMaster: false`` (verified at the
+        device 2026-07-26). Returns None when the field is missing.
+        """
+        value = self.info.get("isMaster")
+        return bool(value) if isinstance(value, bool) else None
+
+    @property
+    def lamp_serials(self) -> list[str]:
+        """Return all lamp serials, local lamp first.
+
+        Derived from the full spot objects in ``timelines[].spots`` — the master
+        aggregates every linked lamp there. ``/api/devices`` is only used to fill
+        gaps because it may return an error object instead of a list (seen on
+        3.0.4); the topology still stands without it.
+        """
+        serials: list[str] = []
+        local = self.device_id
+        if local:
+            serials.append(str(local))
+        for timeline in self.timelines:
+            for spot in timeline.get("spots", []):
+                if not isinstance(spot, dict):
+                    continue
+                serial = external_device_id(spot.get("externalId"))
+                if serial and serial not in serials:
+                    serials.append(serial)
+        for device in self.devices:
+            serial = first_present(device, "externalId")
+            if serial is not None and str(serial) not in serials:
+                serials.append(str(serial))
+        return serials
+
+    @property
+    def master_serial(self) -> str | None:
+        """Return the master's serial, or None when it cannot be known.
+
+        If the local lamp is the master, that is it. Sitting on a slave, the
+        master is only unambiguous when exactly one other lamp exists — with
+        three lamps it would be a guess, so we return None (the caller then
+        labels every lamp neutrally).
+        """
+        local = str(self.device_id) if self.device_id else None
+        if self.is_master is None or self.is_master:
+            return local
+        serials = self.lamp_serials
+        if len(serials) == 2:
+            return next((s for s in serials if s != local), None)
+        return None
+
+    def lamp_role(self, serial: Any) -> str:
+        """Return "Master", "Slave" or "Leuchte" for one lamp."""
+        serial = str(serial)
+        master = self.master_serial
+        if master is not None:
+            return "Master" if serial == master else "Slave"
+        # Master unknown (>2 lamps seen from a slave): we still know that the
+        # local lamp reported isMaster: false.
+        if self.device_id and serial == str(self.device_id):
+            return "Slave"
+        return "Leuchte"
+
+    def _device_entry(self, serial: str) -> dict[str, Any] | None:
+        """Return the /api/devices entry for a linked lamp."""
+        return next(
+            (
+                item
+                for item in self.devices
+                if str(first_present(item, "externalId")) == str(serial)
+            ),
+            None,
+        )
+
+    def lamp_device_type(self, serial: Any) -> str | None:
+        """Return the model of one lamp."""
+        serial = str(serial)
+        if self.device_id and serial == str(self.device_id):
+            return self.device_type
+        entry = self._device_entry(serial)
+        return first_present(entry, "deviceType") or self.device_type
+
+    def lamp_sw_version(self, serial: Any) -> str | None:
+        """Return the firmware of one lamp.
+
+        ``/api/devices`` never lists the local lamp, so its firmware comes from
+        ``GET /api/version`` (``self.sw_version``); the linked ones carry their
+        own ``swVersion.number``.
+        """
+        serial = str(serial)
+        if self.device_id and serial == str(self.device_id):
+            return self.sw_version
+        version = first_present(self._device_entry(serial), "swVersion")
+        if isinstance(version, dict):
+            return first_present(version, "number") or self.sw_version
+        return self.sw_version
+
+    def lamp_ip(self, serial: Any) -> str | None:
+        """Return the address of a linked lamp (the local one reports none)."""
+        value = first_present(self._device_entry(serial), "ip")
+        return str(value) if value not in (None, "") else None
+
+    def group_for_spot(self, external_id: Any) -> str | None:
+        """Return the name of the group a section is currently wired to.
+
+        ``timelines[].spots`` is the truth here — ``/api/spots`` carries
+        ``_timelineId: null`` throughout and cannot answer this.
+        """
+        if external_id in (None, ""):
+            return None
+        for timeline in self.timelines:
+            for spot in timeline.get("spots", []):
+                if isinstance(spot, dict) and str(
+                    spot.get("externalId")
+                ) == str(external_id):
+                    name = timeline.get("name")
+                    return str(name) if name not in (None, "") else None
+        return None
+
+    def lamp_section_count(self, serial: Any) -> int:
+        """Return how many sections a lamp has.
+
+        From the model name where possible; otherwise count its populated spots
+        (``enabled``, not ``online`` — the unpopulated fourth slot is enabled:false).
+        """
+        count = section_count(self.lamp_device_type(serial))
+        if count:
+            return count
+        return sum(
+            1
+            for spot in self.enabled_spots
+            if external_device_id(spot.get("externalId")) == str(serial)
+        )
+
+    @property
     def enabled_spots(self) -> list[dict[str, Any]]:
         """Return enabled spots."""
         return [spot for spot in self.spots if spot.get("enabled", True)]
@@ -173,17 +311,42 @@ def external_device_id(value: Any) -> str | None:
     return str(value).split(":", 1)[0]
 
 
-# Spot index → program section. Verified 2026-07-19: the spot index in the
-# externalId ("<serial>:<index>") maps identically on every lamp
-# (0=Links, 1=Mitte, 2=rechts; :3 is an unpopulated placeholder slot).
-SPOT_SECTIONS = {"0": "Links", "1": "Mitte", "2": "rechts"}
+# One section carries 51 LEDs on every model, so the number in deviceType
+# ("Straton Flex 153") divided by 51 gives the section count. See docs/modelle.md.
+LEDS_PER_SECTION = 51
+
+
+def spot_index(value: Any) -> int | None:
+    """Return the section index from an ATI external ID ("<serial>:<index>")."""
+    if value in (None, "") or ":" not in str(value):
+        return None
+    try:
+        return int(str(value).split(":", 1)[1])
+    except ValueError:
+        return None
 
 
 def spot_section(value: Any) -> str | None:
-    """Return the program section (Links/Mitte/rechts) for an ATI external ID."""
-    if value in (None, "") or ":" not in str(value):
+    """Return the section label ("Sektion 1") for an ATI external ID.
+
+    The index is a fixed property of the hardware; the *group* a section belongs
+    to is not (it can be reassigned). Section 1 sits on the cable side of a Flex
+    (confirmed at the device), which gives the user a physical anchor.
+    """
+    index = spot_index(value)
+    return f"Sektion {index + 1}" if index is not None else None
+
+
+def section_count(device_type: Any) -> int | None:
+    """Return how many sections a model has, derived from its deviceType."""
+    if device_type in (None, ""):
         return None
-    return SPOT_SECTIONS.get(str(value).split(":", 1)[1])
+    digits = "".join(c for c in str(device_type) if c.isdigit())
+    if not digits:
+        return None
+    leds = int(digits)
+    count, remainder = divmod(leds, LEDS_PER_SECTION)
+    return count if count and not remainder else None
 
 
 def ms_timestamp(value: Any) -> datetime | None:

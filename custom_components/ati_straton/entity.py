@@ -20,40 +20,29 @@ from .coordinator import (
 def lamp_device_info(data: ATIStratonData, lamp_id: Any) -> DeviceInfo:
     """Build the device registry entry for one physical lamp.
 
-    Single source of truth so the master lamp gets the same name from both the
+    Single source of truth so a lamp gets the same name from both the
     whole-device entities and its spot entities. Naming scheme:
-    ``<deviceType>-<serial>-<Master|Slave>`` (e.g. ``Straton Flex 153-123456-Master``).
+    ``<deviceType>-<serial>-<Master|Slave|Leuchte>`` (e.g.
+    ``Straton Flex 153-123456-Master``). The role comes from
+    ``/api/info.isMaster`` via :meth:`ATIStratonData.lamp_role` — it is never
+    inferred from which lamp we happen to be talking to.
     """
     lamp_id = str(lamp_id)
-    is_master = lamp_id == str(data.device_id)
+    model = data.lamp_device_type(lamp_id) or "Straton Flex"
+    sw_version = data.lamp_sw_version(lamp_id)
+    role = data.lamp_role(lamp_id)
 
-    if is_master:
-        model = data.device_type or "Straton Flex"
-        sw_version = data.sw_version
-    else:
-        device = next(
-            (
-                item
-                for item in data.devices
-                if str(first_present(item, "externalId")) == lamp_id
-            ),
-            None,
-        )
-        model = first_present(device, "deviceType") or data.device_type or "Straton Flex"
-        sw_version = data.sw_version
-        version = first_present(device, "swVersion")
-        if isinstance(version, dict):
-            sw_version = first_present(version, "number") or sw_version
-
-    role = "Master" if is_master else "Slave"
     info: DeviceInfo = {
         "identifiers": {(DOMAIN, lamp_id)},
         "manufacturer": MANUFACTURER,
         "model": str(model),
         "name": f"{model}-{lamp_id}-{role}",
     }
-    if not is_master:
-        info["via_device"] = (DOMAIN, str(data.device_id))
+    # Hang the linked lamps off the master when we know it, otherwise off the
+    # lamp we are connected to.
+    parent = data.master_serial or (str(data.device_id) if data.device_id else None)
+    if parent and lamp_id != parent:
+        info["via_device"] = (DOMAIN, parent)
     if sw_version:
         info["sw_version"] = str(sw_version)
     return info
@@ -99,10 +88,11 @@ class ATIStratonSpotEntity(ATIStratonEntity):
 
     @property
     def spot_label(self) -> str:
-        """Return a concise user-facing spot label.
+        """Return a concise user-facing spot label ("Sektion 1").
 
-        Prefers the program section (Links/Mitte/rechts) derived from the spot's
-        externalId, since the spot device is already the physical lamp.
+        The section index is fixed hardware; the group it is wired to is not, so
+        the group name only goes into the attributes (see :attr:`spot_group`).
+        The device this entity hangs off is already the physical lamp.
         """
         spot = self.spot
         external_id = first_present(spot, "externalId")
@@ -115,6 +105,13 @@ class ATIStratonSpotEntity(ATIStratonEntity):
         if external_id:
             return f"Spot {external_id}"
         return f"Spot {self.spot_id}"
+
+    @property
+    def spot_group(self) -> str | None:
+        """Return the program group this section is currently assigned to."""
+        return self.coordinator.data.group_for_spot(
+            first_present(self.spot, "externalId")
+        )
 
     @property
     def spot(self) -> dict[str, Any] | None:
