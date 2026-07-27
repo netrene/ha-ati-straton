@@ -60,11 +60,11 @@ const LOGO_ICON = `
       <circle cx="20" cy="44" r="3.4"/><circle cx="32" cy="44" r="3.4"/><circle cx="44" cy="44" r="3.4"/><circle cx="56" cy="44" r="3.4"/>
       <circle cx="8" cy="56" r="3.4"/><circle cx="20" cy="56" r="3.4"/><circle cx="32" cy="56" r="3.4"/><circle cx="44" cy="56" r="3.4"/><circle cx="56" cy="56" r="3.4"/>
     </g>
-    <circle cx="8" cy="44" r="4.6" class="lg-rise"/>
-    <circle cx="20" cy="32" r="4.6" class="lg-climb"/>
-    <circle cx="32" cy="20" r="4.6" class="lg-plateau"/>
-    <circle cx="44" cy="20" r="4.6" class="lg-plateau"/>
-    <circle cx="56" cy="32" r="4.6" class="lg-fall"/>
+    <circle cx="8" cy="44" r="4.6" class="lg-rise lg-1"/>
+    <circle cx="20" cy="32" r="4.6" class="lg-climb lg-2"/>
+    <circle cx="32" cy="20" r="4.6" class="lg-plateau lg-3"/>
+    <circle cx="44" cy="20" r="4.6" class="lg-plateau lg-4"/>
+    <circle cx="56" cy="32" r="4.6" class="lg-fall lg-5"/>
   </svg>`;
 // Housing dimensions in cm (docs/modelle.md). A section is the same ~47×16 cm
 // module on both ranges — the Flex lines them up lengthwise, the Pro stands
@@ -897,6 +897,13 @@ class ATIStratonProgramPanel extends HTMLElement {
   }
 
   _header(program) {
+    // The logo lights up once, on the first draw that actually has data. Not on
+    // the loading draw: that one is replaced again within milliseconds, which
+    // would cut the animation off right after it started. And not on every
+    // draw either — the panel redraws every few seconds, so it would blink at
+    // the user for as long as the page is open.
+    const firstDraw = Boolean(program) && !this._logoShown;
+    if (program) this._logoShown = true;
     const device = (program && program.device) || {};
     const refresh = program && program.last_successful_refresh
       ? new Date(program.last_successful_refresh).toLocaleTimeString() : "–";
@@ -905,7 +912,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     return `
       <header>
         <div class="id">
-          <span class="glyph">${LOGO_ICON}</span>
+          <span class="glyph${firstDraw ? " lg-anim" : ""}">${LOGO_ICON}</span>
           <div class="names"><strong>${this._esc((program && program.title) || "ATI Straton")}</strong>
             <span>${this._esc(device.type || "Straton Flex")} · ${this._esc(device.software || "–")} · Stand ${this._esc(refresh)}</span></div>
         </div>
@@ -1607,6 +1614,23 @@ class ATIStratonProgramPanel extends HTMLElement {
       .lg-climb { fill: #3F6BFF; }
       .lg-plateau { fill: #E8F4F6; }
       .lg-fall { fill: #43D1E1; }
+      /* The five curve dots light up in the order of the run — rise, climb,
+         plateau, fall. Only they move; the field stays untouched, as the
+         handoff asks. Runs once when the panel opens (see _header). */
+      .lg-anim .lg-1, .lg-anim .lg-2, .lg-anim .lg-3, .lg-anim .lg-4, .lg-anim .lg-5 {
+        animation: lg-on .28s ease-out both;
+      }
+      .lg-anim .lg-1 { animation-delay: .12s; }
+      .lg-anim .lg-2 { animation-delay: .24s; }
+      .lg-anim .lg-3 { animation-delay: .36s; }
+      .lg-anim .lg-4 { animation-delay: .48s; }
+      .lg-anim .lg-5 { animation-delay: .60s; }
+      @keyframes lg-on { from { opacity: 0; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) {
+        .lg-anim .lg-1, .lg-anim .lg-2, .lg-anim .lg-3, .lg-anim .lg-4, .lg-anim .lg-5 {
+          animation: none;
+        }
+      }
       .names strong { display: block; font-size: 17px; } .names span { display: block; font-size: 12.5px; color: var(--muted); }
       .head-right { display: flex; align-items: center; gap: 10px; }
       .btn { min-height: 36px; border: 1px solid var(--border); border-radius: 9px; background: var(--card); color: var(--text); font: inherit; font-size: 13.5px; padding: 0 13px; cursor: pointer; }
