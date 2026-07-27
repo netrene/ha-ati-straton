@@ -56,6 +56,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload an ATI Straton config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id)
+        coordinator = hass.data[DOMAIN].pop(entry.entry_id)
+        # Never leave the lamp sitting in preview when we go away.
+        await coordinator.async_close_live()
         async_unload_panel_if_unused(hass)
     return unload_ok

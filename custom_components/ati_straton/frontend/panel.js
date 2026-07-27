@@ -58,6 +58,8 @@ class ATIStratonProgramPanel extends HTMLElement {
     this._saving = false;
     this._plan = null; // dry-run report, shown before anything is written
     this._blinking = null; // externalId of the section currently lit up
+    this._preview = false; // live preview running (lamp follows the editor)
+    this._previewTime = null; // previewed time of day, in seconds
   }
 
   set hass(hass) {
@@ -72,6 +74,7 @@ class ATIStratonProgramPanel extends HTMLElement {
   connectedCallback() {
     this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
     this.shadowRoot.addEventListener("change", (e) => this._onChange(e));
+    this.shadowRoot.addEventListener("input", (e) => this._onInput(e));
     this._render();
     this._timer = setInterval(() => {
       if (this._hass && !this._loading && !this._dirty) this._load();
@@ -130,6 +133,16 @@ class ATIStratonProgramPanel extends HTMLElement {
   _selNode() {
     const nodes = this._editNodes();
     return this._sel >= 0 && this._sel < nodes.length ? nodes[this._sel] : null;
+  }
+
+  _onInput(event) {
+    const slider = event.target.closest('[data-action="preview-time"]');
+    if (slider) {
+      const seconds = Number(slider.value) || 0;
+      const label = this.shadowRoot.querySelector(".pv-txt b");
+      if (label) label.textContent = this._secToHHMM(seconds); // no re-render while dragging
+      this._setPreviewTime(seconds);
+    }
   }
 
   _onChange(event) {
@@ -218,7 +231,103 @@ class ATIStratonProgramPanel extends HTMLElement {
       this._indicate(btn.dataset.spot, btn.dataset.ext);
     } else if (a === "backup") {
       this._backup();
+    } else if (a === "preview-toggle") {
+      this._togglePreview();
     }
+  }
+
+  // ----- live preview (transient: the lamp follows along, nothing is stored) -----
+
+  _previewMsg(action, extra) {
+    return Object.assign(
+      { type: "ati_straton/preview", entry_id: this._entryId, action },
+      extra || {}
+    );
+  }
+
+  _togglePreview() {
+    if (this._preview) {
+      this._stopPreview();
+      return;
+    }
+    if (!this._edit) return;
+    const nodes = this._editNodes().map((n) => ({
+      time: Math.round(Number(n.time) || 0),
+      value: Number(n.value) || 0,
+      color_id: n.color && n.color.id,
+    }));
+    this._hass.connection
+      .sendMessagePromise(
+        this._previewMsg("start", { timeline_id: Number(this._edit.tid), nodes })
+      )
+      .then(() => {
+        this._preview = true;
+        this._previewTime = this._nowSeconds();
+        this._error = "";
+        this._render();
+      })
+      .catch((err) => {
+        this._error = (err && err.message) || "Vorschau fehlgeschlagen.";
+        this._render();
+      });
+  }
+
+  _stopPreview() {
+    if (!this._preview) return;
+    this._preview = false;
+    this._render();
+    this._hass.connection
+      .sendMessagePromise(this._previewMsg("stop"))
+      .catch(() => {});
+  }
+
+  /** Send the selected point to the lamp while previewing. */
+  _pushPreview() {
+    if (!this._preview || !this._edit) return;
+    const n = this._selNode();
+    if (!n) return;
+    this._hass.connection
+      .sendMessagePromise(
+        this._previewMsg("node", {
+          timeline_id: Number(this._edit.tid),
+          index: this._sel,
+          time: Math.round(Number(n.time) || 0),
+          value: Number(n.value) || 0,
+          palette: n.color || undefined,
+        })
+      )
+      .catch(() => {}); // a preview is not a promise; the reconnect handles it
+  }
+
+  _setPreviewTime(seconds) {
+    this._previewTime = seconds;
+    if (!this._preview) return;
+    this._hass.connection
+      .sendMessagePromise(this._previewMsg("time", { time: seconds }))
+      .catch(() => {});
+  }
+
+  _previewBar() {
+    if (!this._edit) return "";
+    const on = this._preview;
+    const t = this._previewTime == null ? this._nowSeconds() : this._previewTime;
+    return `
+      <div class="pv ${on ? "on" : ""}">
+        <button class="btn ${on ? "primary" : ""}" data-action="preview-toggle">
+          ${on ? "Vorschau beenden" : "Vorschau starten"}
+        </button>
+        <span class="pv-txt">${
+          on
+            ? `Die Leuchte folgt dem Regler — <b>${this._esc(this._secToHHMM(t))}</b>`
+            : "Zeigt die Kurve live an der Leuchte, ohne sie zu speichern."
+        }</span>
+        ${
+          on
+            ? `<input class="pv-slider" type="range" min="0" max="86340" step="300"
+                 value="${t}" data-action="preview-time" aria-label="Vorschauzeit">`
+            : ""
+        }
+      </div>`;
   }
 
   /** Blink one section at the lamp — changes nothing, just shows which is which. */
@@ -290,6 +399,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       n.value = v;
     }
     this._dirty = true;
+    this._pushPreview(); // live preview follows the edit, if it is running
     this._render();
   }
   _addPoint() {
@@ -475,6 +585,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       <section class="card">
         <div class="curve-head"><span class="label" style="margin:0">Kurve · ${this._esc(timeline.name || "Gruppe")}</span>
           <span class="chip ${timeline.active !== false ? "ok" : "off"}">${timeline.active !== false ? "Aktiv" : "Inaktiv"}</span></div>
+        ${this._previewBar()}
         <div class="curve">${this._curve(timeline, nodes)}</div>
         ${this._pointEditor(sel)}
       </section>
@@ -977,6 +1088,12 @@ class ATIStratonProgramPanel extends HTMLElement {
       .tile-l { display: block; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
       .tile-v { display: block; margin-top: 6px; font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
       .tile-g { display: block; margin-top: 4px; font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+      .pv { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 16px 4px; padding: 11px 13px;
+        border: 1px solid var(--border); border-radius: 11px; background: var(--card2); }
+      .pv.on { border-color: color-mix(in srgb, var(--acc) 55%, transparent); background: var(--acc-soft); }
+      .pv-txt { font-size: 12.5px; color: var(--muted); flex: 1 1 200px; }
+      .pv-txt b { color: var(--text); font-variant-numeric: tabular-nums; }
+      .pv-slider { flex: 1 1 100%; accent-color: var(--acc); }
       .lamps-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
       .tile-btn { cursor: pointer; text-align: left; font: inherit; color: inherit; width: 100%; }
       .tile-btn:hover { border-color: color-mix(in srgb, var(--acc) 55%, var(--border)); }

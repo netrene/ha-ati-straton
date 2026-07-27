@@ -29,6 +29,8 @@ ENDPOINT_PAR_TABLE = "/api/par-table"
 ENDPOINT_DATA = "/api/data"
 ENDPOINT_TIMELINES_FILE = "/api/timelines-file"
 ENDPOINT_INDICATE_SPOTS = "/api/indicate-spots"
+ENDPOINT_PREVIEW = "/api/preview"
+SOCKET_PATH = "/socket.io/?EIO=4&transport=websocket"
 
 
 class ATIStratonApiError(Exception):
@@ -200,6 +202,29 @@ class ATIStratonApiClient:
         it only worked with write access enabled.
         """
         await self._request("POST", ENDPOINT_INDICATE_SPOTS, json={"spots": spot_ids})
+
+    async def put_preview(self, timelines: list[dict[str, Any]]) -> None:
+        """Load a program into the lamp's preview buffer.
+
+        Required **before** the first socket event: ``update-node`` refers to
+        this program via ``parent``/``index``. Without it the events go
+        nowhere.
+
+        Transient: nothing is written to flash, so this is deliberately not
+        behind the write guard.
+        """
+        await self._request("PUT", ENDPOINT_PREVIEW, json={"timelines": timelines})
+
+    async def open_socket(self) -> Any:
+        """Open the Socket.IO (Engine.IO v4) websocket of the lamp."""
+        url = f"{self._base_url}{SOCKET_PATH}"
+        headers = {}
+        if self._session_cookie:
+            headers["Cookie"] = f"connect.sid={self._session_cookie}"
+        try:
+            return await self._session.ws_connect(url, headers=headers, heartbeat=None)
+        except (TimeoutError, ClientError) as err:
+            raise ATIStratonCannotConnect("Cannot open ATI Straton socket") from err
 
     async def put_data(
         self,

@@ -234,6 +234,22 @@ class ATIStratonCoordinator(DataUpdateCoordinator[ATIStratonData]):
         self.entry = entry
         self.client = client
         self.last_successful_refresh: datetime | None = None
+        # Live preview channel, created on first use (see live.py).
+        self.live: Any = None
+
+    def get_live(self) -> Any:
+        """Return the live-preview channel, creating it on first use."""
+        if self.live is None:
+            from .live import ATIStratonLive  # local: only needed for preview
+
+            self.live = ATIStratonLive(self.client)
+        return self.live
+
+    async def async_close_live(self) -> None:
+        """Stop any running preview and drop the channel."""
+        live, self.live = self.live, None
+        if live is not None:
+            await live.async_close()
 
     async def _async_update_data(self) -> ATIStratonData:
         """Fetch latest lamp data."""

@@ -27,7 +27,7 @@ PANEL_COMPONENT_NAME = "ati-straton-program-panel"
 PANEL_ICON = "mdi:chart-bell-curve"
 PANEL_TITLE = "ATI Straton"
 # Bump on every panel.js change to bust the browser cache and re-register.
-PANEL_VERSION = "0.13.0"
+PANEL_VERSION = "0.14.0"
 PANEL_FILE = "frontend/panel.js"
 PANEL_MODULE_URL = f"/ati_straton/panel-{PANEL_VERSION}.js"
 
@@ -35,6 +35,7 @@ WS_PROGRAM_LIST = f"{DOMAIN}/program/list"
 WS_PROGRAM_SAVE = f"{DOMAIN}/program/save"
 WS_PROGRAM_BACKUP = f"{DOMAIN}/program/backup"
 WS_SPOT_INDICATE = f"{DOMAIN}/spot/indicate"
+WS_PREVIEW = f"{DOMAIN}/preview"
 
 PANEL_REGISTERED_VERSION = "__panel_registered_version"
 STATIC_REGISTERED = "__static_registered"
@@ -57,6 +58,7 @@ async def async_setup_panel(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, websocket_program_save)
         websocket_api.async_register_command(hass, websocket_program_backup)
         websocket_api.async_register_command(hass, websocket_spot_indicate)
+        websocket_api.async_register_command(hass, websocket_preview)
         data[WEBSOCKET_REGISTERED] = True
 
     frontend_panels = hass.data.get("frontend_panels", {})
@@ -221,6 +223,68 @@ async def websocket_spot_indicate(
         connection.send_error(msg["id"], "indicate_failed", str(err))
         return
     connection.send_result(msg["id"], {"ok": True})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_PREVIEW,
+        vol.Required("entry_id"): str,
+        vol.Required("action"): vol.In(["start", "node", "time", "stop"]),
+        vol.Optional("timeline_id"): vol.Coerce(int),
+        vol.Optional("nodes"): [dict],
+        vol.Optional("index"): vol.Coerce(int),
+        vol.Optional("time"): vol.Coerce(int),
+        vol.Optional("value"): vol.Coerce(float),
+        vol.Optional("palette"): dict,
+    }
+)
+@websocket_api.async_response
+async def websocket_preview(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Drive the lamp's live preview (transient — nothing is written to flash).
+
+    ``start`` hands the lamp the edited program (``PUT /api/preview``) and opens
+    the socket; without it the later events would go nowhere. ``node`` moves one
+    support point live, ``time`` sets the previewed time of day, ``stop`` returns
+    the lamp to its programmed curve.
+    """
+    coordinator = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
+    if not isinstance(coordinator, ATIStratonCoordinator):
+        connection.send_error(msg["id"], "not_found", "ATI Straton entry not found")
+        return
+
+    action = msg["action"]
+    live = coordinator.get_live()
+    try:
+        if action == "start":
+            timelines, _ = _build_saved_timelines(
+                coordinator, msg["timeline_id"], msg.get("nodes") or []
+            )
+            await live.async_start_preview(timelines)
+        elif action == "node":
+            await live.async_preview_node(
+                msg["timeline_id"],
+                msg["index"],
+                msg["time"],
+                msg["value"],
+                msg.get("palette"),
+            )
+        elif action == "time":
+            await live.async_preview_timestamp(msg["time"])
+        else:
+            await live.async_preview_stop()
+    except ATIStratonResponseError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
+    except ATIStratonApiError as err:
+        connection.send_error(msg["id"], "preview_failed", str(err))
+        return
+    connection.send_result(
+        msg["id"], {"ok": True, "active": live.preview_active, "connected": live.connected}
+    )
 
 
 def _fmt_pct(value: Any) -> str:
