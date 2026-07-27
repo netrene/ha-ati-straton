@@ -28,6 +28,28 @@ const GRIDS = {
   "60": { label: "1 h · 10 %", t: 3600, v: 10 },
 };
 const HISTORY_DEPTH = 40;
+
+/**
+ * Straton app symbol (docs/logo/HANDOFF.md, variant 4a).
+ *
+ * The mark is the device seen from below: a 3×3 grid of LEDs, the three columns
+ * carrying the three colours that matter in a reef tank — violet, royal blue,
+ * white. Constructed on a 64×64 field, circles r=5 at 17/32/47. Flat by design:
+ * no gradient, no glow, no shadow.
+ *
+ * Deliberately the *icon* variant with its own surface, not the bare mark: the
+ * handoff swaps the third column to ink on a light background because white
+ * would vanish there — with its own dark surface it cannot, so one variant
+ * works on any theme. That matters here because the panel follows the Home
+ * Assistant theme, which `prefers-color-scheme` does not reliably track.
+ */
+const LOGO_ICON = `
+  <svg viewBox="0 0 64 64" role="img" aria-label="Straton">
+    <rect width="64" height="64" rx="14" class="lg-surface"/>
+    <circle cx="17" cy="17" r="5" class="lg-a"/><circle cx="32" cy="17" r="5" class="lg-b"/><circle cx="47" cy="17" r="5" class="lg-c"/>
+    <circle cx="17" cy="32" r="5" class="lg-a"/><circle cx="32" cy="32" r="5" class="lg-b"/><circle cx="47" cy="32" r="5" class="lg-c"/>
+    <circle cx="17" cy="47" r="5" class="lg-a"/><circle cx="32" cy="47" r="5" class="lg-b"/><circle cx="47" cy="47" r="5" class="lg-c"/>
+  </svg>`;
 // Housing dimensions in cm (docs/modelle.md). A section is the same ~47×16 cm
 // module on both ranges — the Flex lines them up lengthwise, the Pro stands
 // them side by side. Everything is drawn from these three numbers, so there are
@@ -867,7 +889,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     return `
       <header>
         <div class="id">
-          <span class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></span>
+          <span class="glyph">${LOGO_ICON}</span>
           <div class="names"><strong>${this._esc((program && program.title) || "ATI Straton")}</strong>
             <span>${this._esc(device.type || "Straton Flex")} · ${this._esc(device.software || "–")} · Stand ${this._esc(refresh)}</span></div>
         </div>
@@ -1557,8 +1579,16 @@ class ATIStratonProgramPanel extends HTMLElement {
       .menu-icon::before, .menu-icon::after { content: ""; position: absolute; left: 0; } .menu-icon::before { top: -6px; } .menu-icon::after { top: 6px; }
       header { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
       .id { display: flex; align-items: center; gap: 12px; min-width: 0; }
-      .glyph { width: 40px; height: 40px; border-radius: 11px; flex: 0 0 auto; display: grid; place-items: center; background: linear-gradient(150deg, var(--acc), #2f5bff); color: #fff; }
-      .glyph svg { width: 22px; height: 22px; }
+      /* App symbol — flat by design: no gradient, no glow, no shadow. The tile
+         brings its own surface, so it reads on a light and a dark theme alike.
+         At 40 px the nine dots are still legible; below 32 px the handoff calls
+         for the three-dot version instead. */
+      .glyph { width: 40px; height: 40px; flex: 0 0 auto; display: grid; place-items: center; }
+      .glyph svg { width: 40px; height: 40px; display: block; }
+      .lg-surface { fill: #0F1F29; }
+      .lg-a { fill: #7C5CFF; }
+      .lg-b { fill: #3F6BFF; }
+      .lg-c { fill: #E8F4F6; }
       .names strong { display: block; font-size: 17px; } .names span { display: block; font-size: 12.5px; color: var(--muted); }
       .head-right { display: flex; align-items: center; gap: 10px; }
       .btn { min-height: 36px; border: 1px solid var(--border); border-radius: 9px; background: var(--card); color: var(--text); font: inherit; font-size: 13.5px; padding: 0 13px; cursor: pointer; }
