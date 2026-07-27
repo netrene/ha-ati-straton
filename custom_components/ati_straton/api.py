@@ -27,6 +27,8 @@ ENDPOINT_UPTIME = "/api/uptime"
 ENDPOINT_DEMO = "/api/demo"
 ENDPOINT_PAR_TABLE = "/api/par-table"
 ENDPOINT_DATA = "/api/data"
+ENDPOINT_TIMELINES_FILE = "/api/timelines-file"
+ENDPOINT_INDICATE_SPOTS = "/api/indicate-spots"
 
 
 class ATIStratonApiError(Exception):
@@ -146,8 +148,20 @@ class ATIStratonApiClient:
         return await self._get_list(ENDPOINT_COLORS)
 
     async def get_devices(self) -> list[dict[str, Any]]:
-        """Return linked non-local Straton devices."""
-        return await self._get_list(ENDPOINT_DEVICES)
+        """Return linked Straton devices (never the local one).
+
+        The answer works from either side — the master lists the slave and vice
+        versa — but it can also come back as an error object
+        (``{"success": false, …}``, seen on 3.0.4) instead of a list. That is not
+        a connection problem: only the enrichment is missing, the topology still
+        stands from ``timelines[].spots``. So we return an empty list instead of
+        failing the whole update.
+        """
+        payload = await self._get(ENDPOINT_DEVICES)
+        if not isinstance(payload, list):
+            _LOGGER.debug("ATI Straton /api/devices returned %s", type(payload).__name__)
+            return []
+        return [item for item in payload if isinstance(item, dict)]
 
     async def get_version(self) -> dict[str, Any]:
         """Return firmware version details."""
@@ -167,6 +181,25 @@ class ATIStratonApiClient:
     async def get_par_table(self) -> list[dict[str, Any]]:
         """Return PAR display factor table."""
         return await self._get_list(ENDPOINT_PAR_TABLE)
+
+    async def get_timelines_file(self) -> Any:
+        """Return the program as *stored on the lamp* (the backup export).
+
+        Independent of the editor buffer — this is what the lamp would run after
+        a restart, which is exactly what one wants to restore from.
+        """
+        return await self._get(ENDPOINT_TIMELINES_FILE)
+
+    async def indicate_spots(self, spot_ids: list[int]) -> None:
+        """Make sections blink so the user can tell which one is which.
+
+        Takes the device-internal spot ``_id`` (not the externalId). Sent to the
+        master it also reaches a slave's section (confirmed at the device).
+        Deliberately **not** behind the write guard: it changes nothing on the
+        lamp, writes no flash, and is over in seconds — while being useless if
+        it only worked with write access enabled.
+        """
+        await self._request("POST", ENDPOINT_INDICATE_SPOTS, json={"spots": spot_ids})
 
     async def put_data(
         self,

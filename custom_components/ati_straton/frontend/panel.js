@@ -57,6 +57,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     this._rampDur = 45; // minutes
     this._saving = false;
     this._plan = null; // dry-run report, shown before anything is written
+    this._blinking = null; // externalId of the section currently lit up
   }
 
   set hass(hass) {
@@ -213,7 +214,60 @@ class ATIStratonProgramPanel extends HTMLElement {
       this._render();
     } else if (a === "plan-confirm") {
       this._confirmSave();
+    } else if (a === "indicate") {
+      this._indicate(btn.dataset.spot, btn.dataset.ext);
+    } else if (a === "backup") {
+      this._backup();
     }
+  }
+
+  /** Blink one section at the lamp — changes nothing, just shows which is which. */
+  _indicate(spotId, externalId) {
+    if (!this._hass || this._blinking) return;
+    this._blinking = externalId;
+    this._render();
+    const done = () => {
+      this._blinking = null;
+      this._render();
+    };
+    this._hass.connection
+      .sendMessagePromise({
+        type: "ati_straton/spot/indicate",
+        entry_id: this._entryId,
+        spot_id: Number(spotId),
+      })
+      .then(() => setTimeout(done, 2500))
+      .catch((err) => {
+        this._error = (err && err.message) || "Aufleuchten fehlgeschlagen.";
+        done();
+      });
+  }
+
+  /** Download the program as stored on the lamp (not the editor buffer). */
+  _backup() {
+    if (!this._hass) return;
+    this._hass.connection
+      .sendMessagePromise({
+        type: "ati_straton/program/backup",
+        entry_id: this._entryId,
+      })
+      .then((res) => {
+        const stamp = new Date().toISOString().slice(0, 10);
+        const name = `straton-${res.serial || "programm"}-${stamp}.json`;
+        const blob = new Blob([JSON.stringify(res.content, null, 2)], {
+          type: "application/json",
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      })
+      .catch((err) => {
+        this._error = (err && err.message) || "Sicherung fehlgeschlagen.";
+        this._render();
+      });
   }
 
   // ---- local edit operations (working copy only, no persistence) ----
@@ -368,12 +422,17 @@ class ATIStratonProgramPanel extends HTMLElement {
         l.sw ? "SW " + this._esc(l.sw) : "",
         l.ip ? this._esc(l.ip) : "",
       ].filter(Boolean).join(" · ");
-      const tiles = (l.sections || []).map((s) => `
-        <div class="tile">
+      const tiles = (l.sections || []).map((s) => {
+        const can = s.spot_id != null;
+        const blinking = this._blinking === s.external_id;
+        return `
+        <${can ? "button" : "div"} class="tile${can ? " tile-btn" : ""}${blinking ? " blink" : ""}"
+          ${can ? `data-action="indicate" data-spot="${s.spot_id}" data-ext="${this._esc(s.external_id)}" title="Diese Sektion an der Leuchte aufleuchten lassen"` : ""}>
           <span class="tile-l">${this._esc(s.label)}</span>
           <span class="tile-v">${spotTemp(s.external_id)}</span>
           ${s.group ? `<span class="tile-g">${this._esc(s.group)}</span>` : ""}
-        </div>`).join("");
+        </${can ? "button" : "div"}>`;
+      }).join("");
       return `
         <div class="lamp">
           <div class="lamp-head">
@@ -386,7 +445,11 @@ class ATIStratonProgramPanel extends HTMLElement {
     }).join("");
     return `
       <section class="card pad">
-        <p class="label" style="margin:0 0 12px">Lampen &amp; Sektionen</p>
+        <div class="lamps-head">
+          <p class="label" style="margin:0">Lampen &amp; Sektionen</p>
+          <button class="btn" data-action="backup">Sicherung laden</button>
+        </div>
+        <p class="muted" style="margin:0 0 14px">Sektion antippen — sie leuchtet an der Leuchte kurz auf.</p>
         <div class="lamps">${blocks}</div>
       </section>`;
   }
@@ -914,6 +977,12 @@ class ATIStratonProgramPanel extends HTMLElement {
       .tile-l { display: block; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
       .tile-v { display: block; margin-top: 6px; font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
       .tile-g { display: block; margin-top: 4px; font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+      .lamps-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+      .tile-btn { cursor: pointer; text-align: left; font: inherit; color: inherit; width: 100%; }
+      .tile-btn:hover { border-color: color-mix(in srgb, var(--acc) 55%, var(--border)); }
+      .tile.blink { border-color: var(--acc); box-shadow: 0 0 0 2px var(--acc-soft); animation: tile-blink 1s ease-in-out infinite; }
+      @keyframes tile-blink { 50% { background: var(--acc-soft); } }
+      @media (prefers-reduced-motion: reduce) { .tile.blink { animation: none; } }
       /* editor */
       .tabs { display: flex; gap: 6px; overflow-x: auto; }
       .tab { white-space: nowrap; border: 1px solid var(--border); background: var(--card); color: var(--muted); font: inherit; font-weight: 650; font-size: 13px; padding: 8px 15px; border-radius: 999px; cursor: pointer; }

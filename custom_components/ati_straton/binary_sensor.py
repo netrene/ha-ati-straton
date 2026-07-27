@@ -14,7 +14,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import ATIStratonCoordinator, first_present
+from .coordinator import ATIStratonCoordinator, external_device_id, first_present
 from .entity import ATIStratonEntity, ATIStratonSpotEntity
 
 
@@ -123,12 +123,26 @@ class ATIStratonSpotOnlineBinarySensor(ATIStratonSpotEntity, BinarySensorEntity)
 
     @property
     def is_on(self) -> bool | None:
-        """Return whether the spot is online."""
+        """Return whether the section is reachable.
+
+        ``online`` describes the state as a *network peer*, not "works" — and
+        the lamp we are connected to is not its own peer, so it reports
+        ``online: null`` for its own sections. Reading that field literally
+        marks exactly the connected lamp as unknown. Hence: the local lamp is
+        always reachable (otherwise nothing would answer), and for the linked
+        ones a temperature reading counts as well.
+        """
         spot = self.spot
         if spot is None:
             return None
+        data = self.coordinator.data
+        serial = external_device_id(spot.get("externalId"))
+        if data.device_id and serial == str(data.device_id):
+            return True
         value: Any = spot.get("online")
-        return bool(value) if value is not None else None
+        if value is not None:
+            return bool(value)
+        return spot.get("temperature") is not None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

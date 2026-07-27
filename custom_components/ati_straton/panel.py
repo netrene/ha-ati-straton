@@ -27,12 +27,14 @@ PANEL_COMPONENT_NAME = "ati-straton-program-panel"
 PANEL_ICON = "mdi:chart-bell-curve"
 PANEL_TITLE = "ATI Straton"
 # Bump on every panel.js change to bust the browser cache and re-register.
-PANEL_VERSION = "0.12.0"
+PANEL_VERSION = "0.13.0"
 PANEL_FILE = "frontend/panel.js"
 PANEL_MODULE_URL = f"/ati_straton/panel-{PANEL_VERSION}.js"
 
 WS_PROGRAM_LIST = f"{DOMAIN}/program/list"
 WS_PROGRAM_SAVE = f"{DOMAIN}/program/save"
+WS_PROGRAM_BACKUP = f"{DOMAIN}/program/backup"
+WS_SPOT_INDICATE = f"{DOMAIN}/spot/indicate"
 
 PANEL_REGISTERED_VERSION = "__panel_registered_version"
 STATIC_REGISTERED = "__static_registered"
@@ -53,6 +55,8 @@ async def async_setup_panel(hass: HomeAssistant) -> None:
     if not data.get(WEBSOCKET_REGISTERED):
         websocket_api.async_register_command(hass, websocket_program_list)
         websocket_api.async_register_command(hass, websocket_program_save)
+        websocket_api.async_register_command(hass, websocket_program_backup)
+        websocket_api.async_register_command(hass, websocket_spot_indicate)
         data[WEBSOCKET_REGISTERED] = True
 
     frontend_panels = hass.data.get("frontend_panels", {})
@@ -158,6 +162,65 @@ async def websocket_program_save(
         connection.send_error(msg["id"], "write_failed", str(err))
         return
     connection.send_result(msg["id"], {"ok": True, "dry_run": dry_run, **report})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_PROGRAM_BACKUP,
+        vol.Required("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_program_backup(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return the program as stored on the lamp, for the user to save.
+
+    Deliberately ``/api/timelines-file`` and not the editor state: a backup one
+    might have to restore from must not contain the very change one wants to
+    undo.
+    """
+    coordinator = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
+    if not isinstance(coordinator, ATIStratonCoordinator):
+        connection.send_error(msg["id"], "not_found", "ATI Straton entry not found")
+        return
+    try:
+        content = await coordinator.client.get_timelines_file()
+    except ATIStratonApiError as err:
+        connection.send_error(msg["id"], "backup_failed", str(err))
+        return
+    connection.send_result(
+        msg["id"],
+        {"serial": coordinator.data.device_id, "content": content},
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_SPOT_INDICATE,
+        vol.Required("entry_id"): str,
+        vol.Required("spot_id"): vol.Coerce(int),
+    }
+)
+@websocket_api.async_response
+async def websocket_spot_indicate(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Blink one section so the user can see which one it is."""
+    coordinator = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
+    if not isinstance(coordinator, ATIStratonCoordinator):
+        connection.send_error(msg["id"], "not_found", "ATI Straton entry not found")
+        return
+    try:
+        await coordinator.client.indicate_spots([msg["spot_id"]])
+    except ATIStratonApiError as err:
+        connection.send_error(msg["id"], "indicate_failed", str(err))
+        return
+    connection.send_result(msg["id"], {"ok": True})
 
 
 def _fmt_pct(value: Any) -> str:
@@ -488,12 +551,22 @@ def _lamps_payload(data: Any) -> list[dict[str, Any]]:
         sections = []
         for index in range(data.lamp_section_count(serial)):
             external_id = f"{serial}:{index}"
+            spot = next(
+                (
+                    s
+                    for s in data.spots
+                    if str(s.get("externalId")) == external_id
+                ),
+                None,
+            )
             sections.append(
                 {
                     "index": index,
                     "label": f"Sektion {index + 1}",
                     "group": data.group_for_spot(external_id),
                     "external_id": external_id,
+                    # The device-internal id — only this can make it blink.
+                    "spot_id": first_present(spot, "_id"),
                 }
             )
         lamps.append(
