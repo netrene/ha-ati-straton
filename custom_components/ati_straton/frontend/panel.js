@@ -91,15 +91,68 @@ class ATIStratonProgramPanel extends HTMLElement {
     this._origin = null; // origins of a running group move (§8)
     this._delta = { t: 0, v: 0 }; // total delta from those origins
     this._history = []; // undo stack, depth HISTORY_DEPTH (§11)
-    // Overall intensity as a NON-DESTRUCTIVE factor (§11): the stored values
-    // stay untouched, the factor sits on top. That is what makes even 0 %
-    // reversible — it is only baked into the values when saving.
-    this._factor = 1;
+    // Overall intensity: value = target > 0 ? base * target / maxBase : 0
+    // The slider is NOT a factor — it is the target PEAK. It therefore sits at
+    // 60 % when the curve peaks at 60 %, and pulling it to 80 % scales up.
+    // `_intBase` is the snapshot taken on the first pull; it is dropped as soon
+    // as anything else changes the curve, so the reference cannot go stale.
+    this._intBase = null;
+    this._hidden = new Set(); // groups excluded from the scaling
   }
 
-  /** Effective output of a stored value: base × overall factor. */
-  _eff(value) {
-    return Math.max(0, Math.min(100, Math.round((Number(value) || 0) * this._factor * 10) / 10));
+  /** Peak over the included groups — the position of the intensity slider. */
+  _peakAll() {
+    if (!this._edit) return 0;
+    let max = 0;
+    for (const tid of Object.keys(this._edit.groups)) {
+      if (this._hidden.has(tid)) continue;
+      for (const n of this._edit.groups[tid]) max = Math.max(max, Number(n.value) || 0);
+    }
+    return Math.round(max * 10) / 10;
+  }
+
+  /**
+   * Scale every included group onto a new peak.
+   *
+   * The maximum is taken over ALL included groups, not per group — that is what
+   * keeps the ratios *between* them: a group programmed half as bright stays
+   * half as bright. Non-destructive and reversible at 0 %, because the snapshot
+   * survives until the curve is edited elsewhere.
+   */
+  _setIntensity(target) {
+    if (!this._edit) return;
+    const tids = Object.keys(this._edit.groups).filter((t) => !this._hidden.has(t));
+    if (!tids.length) return;
+    if (!this._intBase) {
+      this._intBase = {};
+      for (const t of Object.keys(this._edit.groups)) {
+        this._intBase[t] = this._edit.groups[t].map((n) => Number(n.value) || 0);
+      }
+    }
+    // Shape changed (point added or removed) → the snapshot no longer fits.
+    for (const t of tids) {
+      if (!this._intBase[t] || this._intBase[t].length !== this._edit.groups[t].length) {
+        this._intBase = null;
+        return;
+      }
+    }
+    let maxOrg = 0;
+    for (const t of tids) for (const v of this._intBase[t]) maxOrg = Math.max(maxOrg, v);
+    if (maxOrg <= 0) return;
+
+    for (const t of tids) {
+      const nodes = this._edit.groups[t];
+      for (let i = 0; i < nodes.length; i++) {
+        const v = target > 0 ? (this._intBase[t][i] * target) / maxOrg : 0;
+        nodes[i].value = Math.max(0, Math.min(100, Math.round(v * 10) / 10));
+      }
+    }
+    this._dirty = true;
+  }
+
+  /** Any other edit invalidates the intensity snapshot. */
+  _touch() {
+    this._intBase = null;
   }
 
   // ---- selection helpers (read views on _sel + _selection) ----
@@ -195,15 +248,36 @@ class ATIStratonProgramPanel extends HTMLElement {
   }
 
   // ---- editor working copy ----
+  /**
+   * Working copy of **all** groups, not just the one on screen.
+   *
+   * The intensity slider scales every included group together, so they all have
+   * to live here — and switching tabs must not throw away what was edited in
+   * another group.
+   */
   _ensureEdit(timeline) {
-    if (this._edit && this._edit.tid === String(timeline.id)) return;
-    const nodes = (timeline.nodes || [])
-      .slice()
-      .sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0))
-      .map((n) => JSON.parse(JSON.stringify(n)));
-    this._edit = { tid: String(timeline.id), nodes };
+    const tid = String(timeline.id);
+    if (this._edit) {
+      if (this._edit.tid !== tid) {
+        this._edit.tid = tid;
+        this._sel = -1;
+        this._selection = new Set();
+        this._endGroupDrag();
+      }
+      return;
+    }
+    const program = this._program();
+    const groups = {};
+    for (const t of (program && program.timelines) || []) {
+      groups[String(t.id)] = (t.nodes || [])
+        .slice()
+        .sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0))
+        .map((n) => JSON.parse(JSON.stringify(n)));
+    }
+    this._edit = { tid, groups };
     this._sel = -1;
     this._dirty = false;
+    this._intBase = null;
   }
   // ---- grid / snapping (§10) ----
   _gridT() { const g = GRIDS[this._grid]; return g ? g.t : 0; }
@@ -214,17 +288,20 @@ class ATIStratonProgramPanel extends HTMLElement {
   // ---- history (§11): depth 40, remembers every group it touched ----
   _snapshot() {
     if (!this._edit) return;
+    this._touch(); // any edit invalidates the intensity snapshot
     this._history.push({
       tid: this._edit.tid,
-      nodes: JSON.parse(JSON.stringify(this._edit.nodes)),
+      nodes: JSON.parse(JSON.stringify(this._editNodes())),
     });
     if (this._history.length > HISTORY_DEPTH) this._history.shift();
   }
   _undo() {
     const last = this._history.pop();
     if (!last) return;
-    this._edit = { tid: last.tid, nodes: last.nodes };
+    if (this._edit) this._edit.groups[last.tid] = last.nodes;
+    this._edit.tid = last.tid;
     this._timelineId = last.tid;
+    this._touch();
     this._sel = Math.min(this._sel, last.nodes.length - 1);
     this._selection = new Set(this._sel >= 0 ? [this._sel] : []);
     this._endGroupDrag();
@@ -304,6 +381,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       n.value = Math.max(0, Math.min(100, Math.round((o.value + dv) * 10) / 10));
     }
     this._dirty = true;
+    this._touch();
     this._pushPreview();
     this._render();
   }
@@ -315,7 +393,9 @@ class ATIStratonProgramPanel extends HTMLElement {
     else this._applyGroupDelta(0, dir * (this._gridV() || 5));
   }
 
-  _editNodes() { return this._edit ? this._edit.nodes : []; }
+  _editNodes() {
+    return this._edit ? this._edit.groups[this._edit.tid] || [] : [];
+  }
   _selNode() {
     const nodes = this._editNodes();
     return this._sel >= 0 && this._sel < nodes.length ? nodes[this._sel] : null;
@@ -324,8 +404,7 @@ class ATIStratonProgramPanel extends HTMLElement {
   _onInput(event) {
     const factor = event.target.closest('[data-action="factor"]');
     if (factor) {
-      this._factor = (Number(factor.value) || 0) / 100;
-      this._dirty = true;
+      this._setIntensity(Number(factor.value) || 0);
       this._pushPreview();
       this._render();
       return;
@@ -370,7 +449,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     if (select) {
       this._entryId = select.value;
       this._timelineId = "";
-      this._edit = null; this._sel = -1; this._dirty = false; this._factor = 1; this._history = [];
+      this._edit = null; this._sel = -1; this._dirty = false; this._history = []; this._intBase = null; this._hidden = new Set();
       const program = this._program();
       if (program && program.timelines.length) this._timelineId = String(program.timelines[0].id);
       this._render();
@@ -414,7 +493,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       this._view = btn.dataset.view; this._render();
     } else if (a === "tab") {
       this._timelineId = btn.dataset.id;
-      this._edit = null; this._sel = -1; this._dirty = false; this._factor = 1; this._history = [];
+      this._edit = null; this._sel = -1; this._dirty = false; this._history = []; this._intBase = null; this._hidden = new Set();
       this._render();
     } else if (a === "node") {
       const i = Number(btn.dataset.i);
@@ -428,7 +507,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     } else if (a === "delpoint") {
       this._delPoint();
     } else if (a === "discard") {
-      this._edit = null; this._sel = -1; this._dirty = false; this._factor = 1; this._history = []; this._render();
+      this._edit = null; this._sel = -1; this._dirty = false; this._history = []; this._intBase = null; this._hidden = new Set(); this._render();
     } else if (a === "tool") {
       this._tool = btn.dataset.tool; this._render();
     } else if (a === "tpl") {
@@ -472,6 +551,12 @@ class ATIStratonProgramPanel extends HTMLElement {
       this._deleteSelected();
     } else if (a === "undo") {
       this._undo();
+    } else if (a === "toggle-group") {
+      const tid = btn.dataset.tid;
+      if (this._hidden.has(tid)) this._hidden.delete(tid);
+      else this._hidden.add(tid);
+      this._touch(); // new selection → the next pull starts from scratch
+      this._render();
     }
   }
 
@@ -507,14 +592,9 @@ class ATIStratonProgramPanel extends HTMLElement {
       return;
     }
     if (!this._edit) return;
-    const nodes = this._editNodes().map((n) => ({
-      time: Math.round(Number(n.time) || 0),
-      value: this._eff(n.value),
-      color_id: n.color && n.color.id,
-    }));
     this._hass.connection
       .sendMessagePromise(
-        this._previewMsg("start", { timeline_id: Number(this._edit.tid), nodes })
+        this._previewMsg("start", { groups: this._allGroupsPayload() })
       )
       .then(() => {
         this._preview = true;
@@ -548,7 +628,7 @@ class ATIStratonProgramPanel extends HTMLElement {
           timeline_id: Number(this._edit.tid),
           index: this._sel,
           time: Math.round(Number(n.time) || 0),
-          value: this._eff(n.value),
+          value: Number(n.value) || 0,
           palette: n.color || undefined,
         })
       )
@@ -722,12 +802,14 @@ class ATIStratonProgramPanel extends HTMLElement {
       n.value = v;
     }
     this._dirty = true;
+    this._touch();
     this._pushPreview(); // live preview follows the edit, if it is running
     this._render();
   }
   _addPoint() {
     const nodes = this._editNodes();
     if (!nodes.length) return;
+    this._snapshot();
     let i = this._sel;
     if (i < 0) i = 0;
     const cur = nodes[i];
@@ -748,6 +830,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     const nodes = this._editNodes();
     const n = this._selNode();
     if (!n || n.type === "first" || n.type === "last" || nodes.length <= 2) return;
+    this._snapshot();
     nodes.splice(this._sel, 1);
     this._sel = Math.max(0, this._sel - 1);
     this._dirty = true;
@@ -904,12 +987,21 @@ class ATIStratonProgramPanel extends HTMLElement {
       <div class="tabs">${tabs}</div>
       <section class="card pad">
         <div class="row-top"><span class="row-name">Gesamt-Intensität</span>
-          <span class="row-val">${Math.round(this._factor * 100)} %</span></div>
+          <span class="row-val">${this._fmt(this._peakAll())} %</span></div>
         <input class="fslider" type="range" min="0" max="100" step="1"
-          value="${Math.round(this._factor * 100)}" data-action="factor" aria-label="Gesamt-Intensität">
-        <p class="hint">Skaliert die ganze Kurve, ohne die gespeicherten Werte zu verändern —
-          auch 0 % lässt sich zurückdrehen. Erst beim Speichern wird der Faktor eingerechnet.
-          Geplant jetzt: <b>${this._fmt(this._eff(timeline.current_intensity))} %</b></p>
+          value="${Math.round(this._peakAll())}" data-action="factor" aria-label="Gesamt-Intensität">
+        <div class="gsel-groups">
+          ${(program.timelines || []).map((t) => {
+            const id = String(t.id);
+            const on = !this._hidden.has(id);
+            return `<button class="gchip ${on ? "on" : ""}" data-action="toggle-group" data-tid="${this._esc(id)}"
+              title="${on ? "Wird mitskaliert" : "Bleibt unverändert"}">
+              <span class="gdot" style="background:${this._esc(t.linecolor || "var(--muted)")}"></span>${this._esc(t.name || id)}</button>`;
+          }).join("")}
+        </div>
+        <p class="hint">Der Regler steht auf dem <b>höchsten Wert</b> der angehakten Gruppen und
+          skaliert sie gemeinsam — die Verhältnisse zwischen den Gruppen bleiben erhalten.
+          Nicht-destruktiv: zurückziehen stellt die Ausgangswerte wieder her, auch aus 0 %.</p>
       </section>
       <section class="card">
         <div class="curve-head"><span class="label" style="margin:0">Kurve · ${this._esc(timeline.name || "Gruppe")}</span>
@@ -1017,7 +1109,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     const line = timeline.linecolor || "var(--acc)";
     const X = (s) => pl + (Math.max(0, Math.min(86400, Number(s) || 0)) / 86400) * iw;
     const Y = (v) => pt + (1 - Math.max(0, Math.min(100, Number(v) || 0)) / 100) * ih;
-    const pts = nodes.map((n) => ({ x: X(n.time), y: Y(this._eff(n.value)), n }));
+    const pts = nodes.map((n) => ({ x: X(n.time), y: Y(n.value), n }));
     const path = pts.map((p, i) => `${i ? "L" : "M"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
     const area = pts.length ? `${path} L ${pts[pts.length - 1].x.toFixed(1)} ${pt + ih} L ${pts[0].x.toFixed(1)} ${pt + ih} Z` : "";
     const nowX = X(this._nowSeconds());
@@ -1061,7 +1153,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       : this._preview && this._previewTime != null
       ? this._previewTime
       : this._nowSeconds();
-    const level = this._eff(sel ? Number(sel.value) || 0 : this._interpValue(nodes, at));
+    const level = sel ? Number(sel.value) || 0 : this._interpValue(nodes, at);
     const color = sel ? sel.color : this._colorAt(nodes, at);
     if (!color) return `<div class="muted">Kein Spektrum.</div>`;
     const values = (color.values || []).slice().sort((a, b) => (a.sort || 0) - (b.sort || 0));
@@ -1147,6 +1239,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     if (!this._edit) return;
     const nodes = this._editNodes();
     if (nodes.length < 2) return;
+    this._snapshot();
     const w0 = 10 * 3600, w1 = 16 * 3600;
     const depth = this._cloudDepth, perH = this._cloudDensity, stepSec = 3600 / perH;
     const inside = [];
@@ -1169,6 +1262,7 @@ class ATIStratonProgramPanel extends HTMLElement {
   _applyRamp() {
     if (!this._edit) return;
     const nodes = this._editNodes();
+    this._snapshot();
     const durSec = this._rampDur * 60, N = 3, out = [];
     for (let i = 0; i < nodes.length; i++) {
       out.push(nodes[i]);
@@ -1197,6 +1291,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     if (!this._edit) return;
     const nodes = this._editNodes();
     if (nodes.length < 3) return;
+    this._snapshot();
     let d = dh * 3600;
     const i0 = 1, i1 = nodes.length - 2;
     if (nodes[i0].time + d < 360) d = 360 - nodes[i0].time;
@@ -1264,6 +1359,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     const program = this._program();
     const shape = TPL[key];
     if (!this._edit || !program || !shape) return;
+    this._snapshot();
     const start = this._tplStart;
     const dur = Math.min(this._tplDur, 24 - start);
     const colors = program.colors || [];
@@ -1319,17 +1415,27 @@ class ATIStratonProgramPanel extends HTMLElement {
       </div></div>`;
   }
 
+  /** Every group travels along — the intensity slider scales them together. */
+  _allGroupsPayload() {
+    const out = [];
+    for (const tid of Object.keys((this._edit && this._edit.groups) || {})) {
+      out.push({
+        timeline_id: Number(tid),
+        nodes: this._edit.groups[tid].map((n) => ({
+          time: Math.round(Number(n.time) || 0),
+          value: Number(n.value) || 0,
+          color_id: n.color && n.color.id,
+        })),
+      });
+    }
+    return out;
+  }
+
   _saveMessage(dryRun) {
     return {
       type: "ati_straton/program/save",
       entry_id: this._entryId,
-      timeline_id: Number(this._edit.tid),
-      // The lamp only stores values, so the factor is baked in here (§11).
-      nodes: this._editNodes().map((n) => ({
-        time: Math.round(Number(n.time) || 0),
-        value: this._eff(n.value),
-        color_id: n.color && n.color.id,
-      })),
+      groups: this._allGroupsPayload(),
       dry_run: dryRun,
     };
   }
@@ -1370,7 +1476,8 @@ class ATIStratonProgramPanel extends HTMLElement {
         this._sel = -1;
         this._selection = new Set();
         this._history = [];
-        this._factor = 1; // baked into the values now — must not apply twice
+        this._intBase = null;
+        this._hidden = new Set();
         this._error = "";
         this._load();
       })
@@ -1499,6 +1606,13 @@ class ATIStratonProgramPanel extends HTMLElement {
       .tile-v { display: block; margin-top: 6px; font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
       .tile-g { display: block; margin-top: 4px; font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
       .fslider { width: 100%; margin: 10px 0 4px; accent-color: var(--acc); }
+      /* which groups the intensity slider scales */
+      .gsel-groups { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 10px; }
+      .gchip { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--border-strong);
+        background: var(--card); color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 650;
+        padding: 6px 12px; border-radius: 999px; cursor: pointer; opacity: .55; }
+      .gchip.on { opacity: 1; color: var(--text); border-color: color-mix(in srgb, var(--acc) 45%, var(--border-strong)); }
+      .gdot { width: 11px; height: 11px; border-radius: 50%; flex: 0 0 auto; }
       .curve-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
       .gsel { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
       .gsel select { min-height: 32px; padding: 0 8px; }

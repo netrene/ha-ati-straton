@@ -27,7 +27,7 @@ PANEL_COMPONENT_NAME = "ati-straton-program-panel"
 PANEL_ICON = "mdi:chart-bell-curve"
 PANEL_TITLE = "ATI Straton"
 # Bump on every panel.js change to bust the browser cache and re-register.
-PANEL_VERSION = "0.16.0"
+PANEL_VERSION = "0.17.0"
 PANEL_FILE = "frontend/panel.js"
 PANEL_MODULE_URL = f"/ati_straton/panel-{PANEL_VERSION}.js"
 
@@ -115,8 +115,7 @@ async def websocket_program_list(
     {
         vol.Required("type"): WS_PROGRAM_SAVE,
         vol.Required("entry_id"): str,
-        vol.Required("timeline_id"): vol.Coerce(int),
-        vol.Required("nodes"): [dict],
+        vol.Required("groups"): [dict],
         # Dry run is the default: a caller that forgets the flag gets a report,
         # not a flash write to real reef hardware.
         vol.Optional("dry_run", default=True): bool,
@@ -144,14 +143,10 @@ async def websocket_program_save(
     dry_run = msg.get("dry_run", True)
     try:
         if dry_run:
-            _, report = _build_saved_timelines(
-                coordinator, msg["timeline_id"], msg["nodes"]
-            )
+            _, report = _build_saved_timelines(coordinator, msg["groups"])
             report["write_enabled"] = coordinator.client.write_enabled
         else:
-            report = await _apply_saved_nodes(
-                coordinator, msg["timeline_id"], msg["nodes"]
-            )
+            report = await _apply_saved_nodes(coordinator, msg["groups"])
     except ATIStratonWriteDisabled:
         connection.send_error(
             msg["id"], "write_disabled", "Schreibzugriff ist deaktiviert."
@@ -231,7 +226,7 @@ async def websocket_spot_indicate(
         vol.Required("entry_id"): str,
         vol.Required("action"): vol.In(["start", "node", "time", "stop"]),
         vol.Optional("timeline_id"): vol.Coerce(int),
-        vol.Optional("nodes"): [dict],
+        vol.Optional("groups"): [dict],
         vol.Optional("index"): vol.Coerce(int),
         vol.Optional("time"): vol.Coerce(int),
         vol.Optional("value"): vol.Coerce(float),
@@ -260,9 +255,7 @@ async def websocket_preview(
     live = coordinator.get_live()
     try:
         if action == "start":
-            timelines, _ = _build_saved_timelines(
-                coordinator, msg["timeline_id"], msg.get("nodes") or []
-            )
+            timelines, _ = _build_saved_timelines(coordinator, msg.get("groups") or [])
             await live.async_start_preview(timelines)
         elif action == "node":
             await live.async_preview_node(
@@ -393,48 +386,67 @@ def _unassigned_sections(data: Any) -> list[str]:
 
 def _build_saved_timelines(
     coordinator: ATIStratonCoordinator,
-    timeline_id: int,
-    nodes: list[dict[str, Any]],
+    groups: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Build the full program to send, plus a report of what it would change.
 
-    Pure — nothing is sent here, so the same call backs both the dry run and the
-    real write.
+    Takes *several* groups: the overall-intensity slider scales every included
+    group at once, so saving only the one on screen would drop the others'
+    scaling. Pure — nothing is sent here, so the same call backs both the dry
+    run and the real write.
     """
     data = coordinator.data
-    if not nodes:
-        raise ATIStratonResponseError("Keine Stützstellen zum Speichern")
+    if not groups:
+        raise ATIStratonResponseError("Keine Gruppen zum Speichern")
 
     colors_by_id = {c.get("_id"): c.get("name") for c in data.colors}
     timelines = copy.deepcopy(data.timelines)
-    target = next(
-        (t for t in timelines if str(t.get("_id")) == str(timeline_id)), None
-    )
-    if target is None:
-        raise ATIStratonResponseError(f"Gruppe {timeline_id} nicht gefunden")
+    changes: list[str] = []
+    names: list[str] = []
+    node_count = 0
 
-    count = len(nodes)
-    raw_nodes: list[dict[str, Any]] = []
-    for index, node in enumerate(nodes):
-        try:
-            time_s = max(0, min(86400, int(round(float(node.get("time"))))))
-            value = max(0.0, min(100.0, float(node.get("value"))))
-        except (TypeError, ValueError) as err:
-            raise ATIStratonResponseError("Ungültige Zeit oder Intensität") from err
-        color_id = node.get("color_id")
-        node_type = "first" if index == 0 else "last" if index == count - 1 else "node"
-        raw_nodes.append(
-            {
-                "time": time_s,
-                "value": value,
-                "type": node_type,
-                "index": index,
-                "color": {"_id": color_id, "name": colors_by_id.get(color_id)},
-            }
+    for group in groups:
+        timeline_id = group.get("timeline_id")
+        nodes = group.get("nodes") or []
+        if not nodes:
+            raise ATIStratonResponseError("Keine Stützstellen zum Speichern")
+        target = next(
+            (t for t in timelines if str(t.get("_id")) == str(timeline_id)), None
         )
+        if target is None:
+            raise ATIStratonResponseError(f"Gruppe {timeline_id} nicht gefunden")
 
-    old_nodes = [n for n in target.get("nodes", []) if isinstance(n, dict)]
-    target["nodes"] = raw_nodes
+        count = len(nodes)
+        raw_nodes: list[dict[str, Any]] = []
+        for index, node in enumerate(nodes):
+            try:
+                time_s = max(0, min(86400, int(round(float(node.get("time"))))))
+                value = max(0.0, min(100.0, float(node.get("value"))))
+            except (TypeError, ValueError) as err:
+                raise ATIStratonResponseError("Ungültige Zeit oder Intensität") from err
+            color_id = node.get("color_id")
+            node_type = (
+                "first" if index == 0 else "last" if index == count - 1 else "node"
+            )
+            raw_nodes.append(
+                {
+                    "time": time_s,
+                    "value": value,
+                    "type": node_type,
+                    "index": index,
+                    "color": {"_id": color_id, "name": colors_by_id.get(color_id)},
+                }
+            )
+
+        old_nodes = [n for n in target.get("nodes", []) if isinstance(n, dict)]
+        target["nodes"] = raw_nodes
+        node_count += len(raw_nodes)
+
+        group_changes = _diff_nodes(old_nodes, raw_nodes)
+        if group_changes:
+            name = str(target.get("name") or timeline_id)
+            names.append(name)
+            changes.extend(f"{name} · {line}" for line in group_changes)
 
     body = {"timelines": timelines, "spots": data.spots, "colors": data.colors}
     warnings: list[str] = []
@@ -447,22 +459,21 @@ def _build_saved_timelines(
         )
 
     report = {
-        "group": target.get("name"),
-        "changes": _diff_nodes(old_nodes, raw_nodes),
+        "group": ", ".join(names) if names else "—",
+        "changes": changes,
         "warnings": warnings,
         "body_size": len(json.dumps(body, ensure_ascii=False)),
-        "node_count": len(raw_nodes),
+        "node_count": node_count,
     }
     return timelines, report
 
 
 async def _apply_saved_nodes(
     coordinator: ATIStratonCoordinator,
-    timeline_id: int,
-    nodes: list[dict[str, Any]],
+    groups: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Write the full program and return what was changed."""
-    timelines, report = _build_saved_timelines(coordinator, timeline_id, nodes)
+    timelines, report = _build_saved_timelines(coordinator, groups)
     if report["warnings"]:
         raise ATIStratonResponseError(report["warnings"][0])
     await coordinator.async_apply_timelines(timelines)
