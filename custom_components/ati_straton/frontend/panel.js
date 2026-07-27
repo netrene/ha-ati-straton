@@ -56,6 +56,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     this._cloudDensity = 3; // dips per hour
     this._rampDur = 45; // minutes
     this._saving = false;
+    this._plan = null; // dry-run report, shown before anything is written
   }
 
   set hass(hass) {
@@ -207,6 +208,11 @@ class ATIStratonProgramPanel extends HTMLElement {
       this._shiftCurve(Number(btn.dataset.d));
     } else if (a === "save") {
       this._save();
+    } else if (a === "plan-cancel") {
+      this._plan = null;
+      this._render();
+    } else if (a === "plan-confirm") {
+      this._confirmSave();
     }
   }
 
@@ -277,6 +283,7 @@ class ATIStratonProgramPanel extends HTMLElement {
         ${program && this._view === "program" ? this._programView(program) : ""}
       </div>
       ${this._dirty ? this._saveBar() : ""}
+      ${this._plan ? this._planDialog() : ""}
     `;
     this._updateMenuButton();
   }
@@ -726,26 +733,51 @@ class ATIStratonProgramPanel extends HTMLElement {
       </div></div>`;
   }
 
+  _saveMessage(dryRun) {
+    return {
+      type: "ati_straton/program/save",
+      entry_id: this._entryId,
+      timeline_id: Number(this._edit.tid),
+      nodes: this._editNodes().map((n) => ({
+        time: Math.round(Number(n.time) || 0),
+        value: Number(n.value) || 0,
+        color_id: n.color && n.color.id,
+      })),
+      dry_run: dryRun,
+    };
+  }
+
+  /** Step 1: ask what the save would change — nothing is sent to the lamp yet. */
   _save() {
     const program = this._program();
     if (!program || !program.write_enabled || !this._edit || !this._dirty || this._saving) return;
-    const tid = Number(this._edit.tid);
-    const nodes = this._editNodes().map((n) => ({
-      time: Math.round(Number(n.time) || 0),
-      value: Number(n.value) || 0,
-      color_id: n.color && n.color.id,
-    }));
     this._saving = true;
     this._render();
     this._hass.connection
-      .sendMessagePromise({
-        type: "ati_straton/program/save",
-        entry_id: this._entryId,
-        timeline_id: tid,
-        nodes,
+      .sendMessagePromise(this._saveMessage(true))
+      .then((report) => {
+        this._saving = false;
+        this._plan = report;
+        this._error = "";
+        this._render();
       })
+      .catch((err) => {
+        this._saving = false;
+        this._error = (err && err.message) || "Prüfung fehlgeschlagen.";
+        this._render();
+      });
+  }
+
+  /** Step 2: the user has seen the change list and confirmed. */
+  _confirmSave() {
+    if (!this._edit || this._saving) return;
+    this._saving = true;
+    this._render();
+    this._hass.connection
+      .sendMessagePromise(this._saveMessage(false))
       .then(() => {
         this._saving = false;
+        this._plan = null;
         this._dirty = false;
         this._edit = null;
         this._sel = -1;
@@ -754,9 +786,42 @@ class ATIStratonProgramPanel extends HTMLElement {
       })
       .catch((err) => {
         this._saving = false;
+        this._plan = null;
         this._error = (err && err.message) || "Speichern fehlgeschlagen.";
         this._render();
       });
+  }
+
+  /** The dry-run report: what would be written, before anything is sent. */
+  _planDialog() {
+    const p = this._plan;
+    if (!p) return "";
+    const changes = p.changes || [];
+    const warnings = p.warnings || [];
+    const list = changes.length
+      ? `<ul class="plan-list">${changes.map((c) => `<li>${this._esc(c)}</li>`).join("")}</ul>`
+      : `<p class="muted" style="margin:0 0 10px">Keine Änderungen gegenüber dem gespeicherten Stand.</p>`;
+    const warn = warnings.length
+      ? `<div class="plan-warn">${warnings.map((w) => this._esc(w)).join("<br>")}</div>`
+      : "";
+    const blocked = warnings.length > 0;
+    return `
+      <div class="plan-back" data-action="plan-cancel"></div>
+      <div class="plan">
+        <div class="plan-head">
+          <strong>Vor dem Speichern</strong>
+          <span class="muted">Gruppe ${this._esc(p.group || "–")} · ${p.node_count} Stützstellen · ${Math.round((p.body_size || 0) / 1024)} kB</span>
+        </div>
+        ${warn}
+        ${list}
+        <p class="muted" style="margin:0 0 12px">Wird dauerhaft in die Leuchte geschrieben (Flash-Schreibvorgang).</p>
+        <div class="plan-btns">
+          <button class="btn" data-action="plan-cancel">Abbrechen</button>
+          <button class="btn primary" data-action="plan-confirm" ${blocked || this._saving ? "disabled" : ""}>
+            ${this._saving ? "Speichert…" : "Jetzt speichern"}
+          </button>
+        </div>
+      </div>`;
   }
 
   // ---------- helpers ----------
@@ -896,6 +961,20 @@ class ATIStratonProgramPanel extends HTMLElement {
       .cfill { display: block; height: 100%; }
       .notice { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; color: var(--muted); }
       .notice.error { color: var(--crit); }
+      /* dry-run dialog: the change list is read before anything is written */
+      .plan-back { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 8; }
+      .plan { position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%); z-index: 9;
+        width: min(520px, calc(100vw - 32px)); max-height: min(70vh, 640px); overflow-y: auto;
+        background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 18px;
+        box-shadow: 0 18px 48px rgba(0,0,0,.35); }
+      .plan-head { display: flex; flex-direction: column; gap: 3px; margin-bottom: 12px; }
+      .plan-head strong { font-size: 17px; }
+      .plan-list { margin: 0 0 12px; padding-left: 20px; display: flex; flex-direction: column; gap: 5px;
+        font-size: 13.5px; font-variant-numeric: tabular-nums; }
+      .plan-warn { margin-bottom: 12px; padding: 11px 13px; border-radius: 10px; font-size: 13px;
+        color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--warn) 38%, transparent); }
+      .plan-btns { display: flex; justify-content: flex-end; gap: 10px; }
       .savebar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 16px; width: min(1080px, calc(100vw - 24px)); z-index: 5; }
       .sb-inner { display: flex; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 8px 30px rgba(0,0,0,.25); padding: 10px 12px 10px 16px; }
       .sb-t { flex: 1; font-size: 13px; font-weight: 650; } .sb-t span { display: block; font-size: 11.5px; color: var(--muted); font-weight: 500; }

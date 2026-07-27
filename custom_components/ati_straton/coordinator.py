@@ -284,9 +284,18 @@ class ATIStratonCoordinator(DataUpdateCoordinator[ATIStratonData]):
 
         Callers read ``self.data.timelines``, patch a copy, and pass it here;
         ``spots`` and ``colors`` are sent back opaque. Writing is guarded inside
-        the client (raises when write access is disabled). Not called by any
-        entity yet (Phase 3) — a debounce will be added with the first control
-        entity, since every write is a flash write.
+        the client (raises when write access is disabled). Every write is a
+        flash write — callers must debounce.
+
+        ⚠️ ``data.spots`` is passed through **unchanged**, including its
+        ``_timelineId: null`` everywhere. That is correct, not a bug:
+        ``GET /api/spots`` never reports the real assignment, and the lamp
+        rebuilds it from ``timelines[].spots``, which wins. Do not "fix" those
+        nulls by filling in guessed values — that silently rewires sections.
+        Assigning sections means maintaining *both* lists (object inside its
+        group's ``spots`` **and** a matching ``_timelineId``); until the
+        integration offers that, leave it alone. Verified at the device
+        2026-07-26, see docs/api-write.md.
         """
         data = self.data
         await self.client.put_data(timelines, data.spots, data.colors)

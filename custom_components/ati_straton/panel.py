@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+from difflib import SequenceMatcher
+import json
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +27,7 @@ PANEL_COMPONENT_NAME = "ati-straton-program-panel"
 PANEL_ICON = "mdi:chart-bell-curve"
 PANEL_TITLE = "ATI Straton"
 # Bump on every panel.js change to bust the browser cache and re-register.
-PANEL_VERSION = "0.11.0"
+PANEL_VERSION = "0.12.0"
 PANEL_FILE = "frontend/panel.js"
 PANEL_MODULE_URL = f"/ati_straton/panel-{PANEL_VERSION}.js"
 
@@ -109,6 +111,9 @@ async def websocket_program_list(
         vol.Required("entry_id"): str,
         vol.Required("timeline_id"): vol.Coerce(int),
         vol.Required("nodes"): [dict],
+        # Dry run is the default: a caller that forgets the flag gets a report,
+        # not a flash write to real reef hardware.
+        vol.Optional("dry_run", default=True): bool,
     }
 )
 @websocket_api.async_response
@@ -117,18 +122,30 @@ async def websocket_program_save(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Persist an edited group's curve (the panel editor's Save).
+    """Report or persist an edited group's curve (the panel editor's Save).
 
-    Read-modify-write done here against the coordinator's current data: only the
-    edited timeline's ``nodes`` are replaced; spots and colors are passed back
-    opaque. Guarded — the client refuses the write unless write access is on.
+    Read-modify-write against the coordinator's current data: only the edited
+    timeline's ``nodes`` are replaced; spots and colors are passed back opaque.
+    With ``dry_run`` (the default) nothing is sent — the caller gets the change
+    list, the body size and any blocking warnings, and can show them first.
+    The real write is additionally guarded by ``write_enabled``.
     """
     coordinator = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
     if not isinstance(coordinator, ATIStratonCoordinator):
         connection.send_error(msg["id"], "not_found", "ATI Straton entry not found")
         return
+
+    dry_run = msg.get("dry_run", True)
     try:
-        await _apply_saved_nodes(coordinator, msg["timeline_id"], msg["nodes"])
+        if dry_run:
+            _, report = _build_saved_timelines(
+                coordinator, msg["timeline_id"], msg["nodes"]
+            )
+            report["write_enabled"] = coordinator.client.write_enabled
+        else:
+            report = await _apply_saved_nodes(
+                coordinator, msg["timeline_id"], msg["nodes"]
+            )
     except ATIStratonWriteDisabled:
         connection.send_error(
             msg["id"], "write_disabled", "Schreibzugriff ist deaktiviert."
@@ -140,18 +157,126 @@ async def websocket_program_save(
     except ATIStratonApiError as err:
         connection.send_error(msg["id"], "write_failed", str(err))
         return
-    connection.send_result(msg["id"], {"ok": True})
+    connection.send_result(msg["id"], {"ok": True, "dry_run": dry_run, **report})
 
 
-async def _apply_saved_nodes(
+def _fmt_pct(value: Any) -> str:
+    """Format a percentage the way the panel shows it (German decimals)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "–"
+    text = str(int(number)) if number == int(number) else f"{number:.2f}".rstrip("0")
+    return f"{text.replace('.', ',')} %"
+
+
+def _node_summary(node: dict[str, Any]) -> str:
+    return f"{_seconds_to_hhmm(node.get('time'))} · {_fmt_pct(node.get('value'))}"
+
+
+def _color_name(node: dict[str, Any]) -> str | None:
+    color = node.get("color")
+    return color.get("name") if isinstance(color, dict) else None
+
+
+def _node_key(node: dict[str, Any]) -> tuple[int, float, Any]:
+    color = node.get("color")
+    color_id = color.get("_id") if isinstance(color, dict) else None
+    return (
+        int(node.get("time") or 0),
+        float(node.get("value") or 0),
+        color_id,
+    )
+
+
+def _compare_pair(index: int, before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    label = f"Punkt {index + 1}"
+    out: list[str] = []
+    if int(before.get("time") or 0) != int(after.get("time") or 0):
+        out.append(
+            f"{label}: {_seconds_to_hhmm(before.get('time'))}"
+            f" → {_seconds_to_hhmm(after.get('time'))}"
+        )
+    if float(before.get("value") or 0) != float(after.get("value") or 0):
+        out.append(
+            f"{label}: {_fmt_pct(before.get('value'))} → {_fmt_pct(after.get('value'))}"
+        )
+    if _color_name(before) != _color_name(after):
+        out.append(
+            f"{label}: Palette {_color_name(before) or '–'} → {_color_name(after) or '–'}"
+        )
+    return out
+
+
+def _diff_nodes(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[str]:
+    """Describe in plain German what a save would change.
+
+    The dry run exists because all three known write mistakes produced a
+    syntactically valid body and a successful response — only reading the
+    intended change out loud catches them (docs/HANDOVER-2026-07-27, H3).
+
+    Points are aligned with a sequence match, not by position: inserting one
+    point shifts every later index, and a naive comparison would then report a
+    handful of invented moves instead of the single insertion that happened.
+    """
+    changes: list[str] = []
+    if len(old) != len(new):
+        changes.append(f"Stützstellen: {len(old)} → {len(new)}")
+
+    matcher = SequenceMatcher(
+        a=[_node_key(n) for n in old], b=[_node_key(n) for n in new], autojunk=False
+    )
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        # Inside a changed block, pair points positionally — that reads as the
+        # edit it was ("Punkt 2: 60 % → 62,5 %"). Only the surplus on either
+        # side is a real insertion or deletion.
+        paired = min(i2 - i1, j2 - j1)
+        for offset in range(paired):
+            changes.extend(
+                _compare_pair(j1 + offset, old[i1 + offset], new[j1 + offset])
+            )
+        for index in range(i1 + paired, i2):
+            changes.append(f"Punkt {index + 1} entfernt: {_node_summary(old[index])}")
+        for index in range(j1 + paired, j2):
+            changes.append(f"Punkt {index + 1} hinzugefügt: {_node_summary(new[index])}")
+    return changes
+
+
+def _unassigned_sections(data: Any) -> list[str]:
+    """Return populated sections that no group claims.
+
+    The lamp rejects such a program with ERROR_UNASSIGNED_SPOTS — and only at
+    the very end. Checked here *before* sending. ``enabled`` is the right field;
+    ``online`` would count the unpopulated fourth slot as populated.
+    """
+    assigned = {
+        str(spot.get("externalId"))
+        for timeline in data.timelines
+        for spot in timeline.get("spots", [])
+        if isinstance(spot, dict)
+    }
+    return [
+        str(spot.get("externalId"))
+        for spot in data.enabled_spots
+        if str(spot.get("externalId")) not in assigned
+    ]
+
+
+def _build_saved_timelines(
     coordinator: ATIStratonCoordinator,
     timeline_id: int,
     nodes: list[dict[str, Any]],
-) -> None:
-    """Build raw nodes from the editor payload and write the full program."""
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Build the full program to send, plus a report of what it would change.
+
+    Pure — nothing is sent here, so the same call backs both the dry run and the
+    real write.
+    """
     data = coordinator.data
     if not nodes:
-        raise ATIStratonResponseError("No nodes to save")
+        raise ATIStratonResponseError("Keine Stützstellen zum Speichern")
 
     colors_by_id = {c.get("_id"): c.get("name") for c in data.colors}
     timelines = copy.deepcopy(data.timelines)
@@ -159,7 +284,7 @@ async def _apply_saved_nodes(
         (t for t in timelines if str(t.get("_id")) == str(timeline_id)), None
     )
     if target is None:
-        raise ATIStratonResponseError(f"Timeline {timeline_id} not found")
+        raise ATIStratonResponseError(f"Gruppe {timeline_id} nicht gefunden")
 
     count = len(nodes)
     raw_nodes: list[dict[str, Any]] = []
@@ -168,7 +293,7 @@ async def _apply_saved_nodes(
             time_s = max(0, min(86400, int(round(float(node.get("time"))))))
             value = max(0.0, min(100.0, float(node.get("value"))))
         except (TypeError, ValueError) as err:
-            raise ATIStratonResponseError("Invalid node time/value") from err
+            raise ATIStratonResponseError("Ungültige Zeit oder Intensität") from err
         color_id = node.get("color_id")
         node_type = "first" if index == 0 else "last" if index == count - 1 else "node"
         raw_nodes.append(
@@ -181,8 +306,40 @@ async def _apply_saved_nodes(
             }
         )
 
+    old_nodes = [n for n in target.get("nodes", []) if isinstance(n, dict)]
     target["nodes"] = raw_nodes
+
+    body = {"timelines": timelines, "spots": data.spots, "colors": data.colors}
+    warnings: list[str] = []
+    unassigned = _unassigned_sections(data)
+    if unassigned:
+        warnings.append(
+            "Sektionen ohne Gruppe: "
+            + ", ".join(unassigned)
+            + " — die Leuchte würde das Speichern ablehnen (ERROR_UNASSIGNED_SPOTS)."
+        )
+
+    report = {
+        "group": target.get("name"),
+        "changes": _diff_nodes(old_nodes, raw_nodes),
+        "warnings": warnings,
+        "body_size": len(json.dumps(body, ensure_ascii=False)),
+        "node_count": len(raw_nodes),
+    }
+    return timelines, report
+
+
+async def _apply_saved_nodes(
+    coordinator: ATIStratonCoordinator,
+    timeline_id: int,
+    nodes: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Write the full program and return what was changed."""
+    timelines, report = _build_saved_timelines(coordinator, timeline_id, nodes)
+    if report["warnings"]:
+        raise ATIStratonResponseError(report["warnings"][0])
     await coordinator.async_apply_timelines(timelines)
+    return report
 
 
 def _program_payload(entry_id: str, coordinator: ATIStratonCoordinator) -> dict[str, Any]:
