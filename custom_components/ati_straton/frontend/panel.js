@@ -1009,7 +1009,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       <section class="card pad">
         <div class="lamps-head">
           <p class="label" style="margin:0">Lampen &amp; Sektionen</p>
-          <button class="btn" data-action="backup">Sicherung laden</button>
+          <button class="btn" data-action="backup">Programm sichern</button>
         </div>
         <p class="muted" style="margin:0 0 14px">Sektion antippen — sie leuchtet an der Leuchte kurz auf.</p>
         <div class="lamps">${blocks}</div>
