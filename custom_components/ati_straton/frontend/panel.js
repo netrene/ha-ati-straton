@@ -30,25 +30,41 @@ const GRIDS = {
 const HISTORY_DEPTH = 40;
 
 /**
- * Straton app symbol (docs/logo/HANDOFF.md, variant 4a).
+ * Straton app symbol (docs/logo/HANDOFF.md, variant 6a).
  *
- * The mark is the device seen from below: a 3×3 grid of LEDs, the three columns
- * carrying the three colours that matter in a reef tank — violet, royal blue,
- * white. Constructed on a 64×64 field, circles r=5 at 17/32/47. Flat by design:
- * no gradient, no glow, no shadow.
+ * The mark lays both core motifs on top of each other: the LED panel as a 5×5
+ * dot field, and the day curve as the pattern lit inside it. Five dots glow and
+ * describe the run — low, steep rise, plateau, soft fall; the rest of the field
+ * stays faint. Programme on hardware.
  *
- * Deliberately the *icon* variant with its own surface, not the bare mark: the
- * handoff swaps the third column to ink on a light background because white
- * would vanish there — with its own dark surface it cannot, so one variant
- * works on any theme. That matters here because the panel follows the Home
- * Assistant theme, which `prefers-color-scheme` does not reliably track.
+ * Constructed on a 64×64 field, pitch 12 (8/20/32/44/56); lit dots r 4.6, the
+ * field r 3.4 at 16 % opacity. Flat by design — the faint dots are opacity, not
+ * blur; no gradient, no glow, no shadow.
+ *
+ * Deliberately the *icon* variant with its own surface, not the bare mark: on a
+ * light ground the handoff turns the white plateau dots to ink, because white
+ * would vanish there. With its own dark surface that cannot happen, so one
+ * variant serves every theme — which matters because the panel follows the Home
+ * Assistant theme, and `prefers-color-scheme` does not reliably track that.
+ *
+ * Rendered at 48 px: below that the handoff drops the field (32 px → four dots,
+ * 24 px → three), and the faint dots would fall under a pixel.
  */
 const LOGO_ICON = `
   <svg viewBox="0 0 64 64" role="img" aria-label="Straton">
     <rect width="64" height="64" rx="14" class="lg-surface"/>
-    <circle cx="17" cy="17" r="5" class="lg-a"/><circle cx="32" cy="17" r="5" class="lg-b"/><circle cx="47" cy="17" r="5" class="lg-c"/>
-    <circle cx="17" cy="32" r="5" class="lg-a"/><circle cx="32" cy="32" r="5" class="lg-b"/><circle cx="47" cy="32" r="5" class="lg-c"/>
-    <circle cx="17" cy="47" r="5" class="lg-a"/><circle cx="32" cy="47" r="5" class="lg-b"/><circle cx="47" cy="47" r="5" class="lg-c"/>
+    <g class="lg-field">
+      <circle cx="8" cy="8" r="3.4"/><circle cx="20" cy="8" r="3.4"/><circle cx="32" cy="8" r="3.4"/><circle cx="44" cy="8" r="3.4"/><circle cx="56" cy="8" r="3.4"/>
+      <circle cx="8" cy="20" r="3.4"/><circle cx="20" cy="20" r="3.4"/><circle cx="56" cy="20" r="3.4"/>
+      <circle cx="8" cy="32" r="3.4"/><circle cx="32" cy="32" r="3.4"/><circle cx="44" cy="32" r="3.4"/>
+      <circle cx="20" cy="44" r="3.4"/><circle cx="32" cy="44" r="3.4"/><circle cx="44" cy="44" r="3.4"/><circle cx="56" cy="44" r="3.4"/>
+      <circle cx="8" cy="56" r="3.4"/><circle cx="20" cy="56" r="3.4"/><circle cx="32" cy="56" r="3.4"/><circle cx="44" cy="56" r="3.4"/><circle cx="56" cy="56" r="3.4"/>
+    </g>
+    <circle cx="8" cy="44" r="4.6" class="lg-rise"/>
+    <circle cx="20" cy="32" r="4.6" class="lg-climb"/>
+    <circle cx="32" cy="20" r="4.6" class="lg-plateau"/>
+    <circle cx="44" cy="20" r="4.6" class="lg-plateau"/>
+    <circle cx="56" cy="32" r="4.6" class="lg-fall"/>
   </svg>`;
 // Housing dimensions in cm (docs/modelle.md). A section is the same ~47×16 cm
 // module on both ranges — the Flex lines them up lengthwise, the Pro stands
@@ -1583,12 +1599,14 @@ class ATIStratonProgramPanel extends HTMLElement {
          brings its own surface, so it reads on a light and a dark theme alike.
          At 40 px the nine dots are still legible; below 32 px the handoff calls
          for the three-dot version instead. */
-      .glyph { width: 40px; height: 40px; flex: 0 0 auto; display: grid; place-items: center; }
-      .glyph svg { width: 40px; height: 40px; display: block; }
+      .glyph { width: 48px; height: 48px; flex: 0 0 auto; display: grid; place-items: center; }
+      .glyph svg { width: 48px; height: 48px; display: block; }
       .lg-surface { fill: #0F1F29; }
-      .lg-a { fill: #7C5CFF; }
-      .lg-b { fill: #3F6BFF; }
-      .lg-c { fill: #E8F4F6; }
+      .lg-field { fill: #43D1E1; opacity: .16; }
+      .lg-rise { fill: #7C5CFF; }
+      .lg-climb { fill: #3F6BFF; }
+      .lg-plateau { fill: #E8F4F6; }
+      .lg-fall { fill: #43D1E1; }
       .names strong { display: block; font-size: 17px; } .names span { display: block; font-size: 12.5px; color: var(--muted); }
       .head-right { display: flex; align-items: center; gap: 10px; }
       .btn { min-height: 36px; border: 1px solid var(--border); border-radius: 9px; background: var(--card); color: var(--text); font: inherit; font-size: 13.5px; padding: 0 13px; cursor: pointer; }

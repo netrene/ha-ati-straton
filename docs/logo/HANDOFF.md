@@ -1,92 +1,105 @@
-# Handoff: Straton App-Logo (Variante 4a — LED-Raster, Spektrumfarben)
+# Handoff: Straton App-Logo (Variante 6a — Tageskurve im LED-Punktfeld)
 
 ## Overview
-Marke und App-Symbol für **Straton**, eine App zur Steuerung von ATI-Straton-LED-Aquarienleuchten
-(Tageskurve zeichnen, Master/Slave-Verbund, Sektionen zu Gruppen bündeln, Live-Vorschau).
-Das Zeichen leitet sich vom Gerät ab: das Straton-Pro-Panel von unten gesehen — ein 3×3-Raster
-aus LEDs. Die drei Spalten tragen die drei Farben, die in der Meerwasseraquaristik zählen:
-Violett, Royal Blue, Weiss.
+Marke und App-Symbol für **Straton**, eine App zur Steuerung von ATI-Straton-LED-Aquarienleuchten:
+Tageskurve zeichnen (Stützstellen für Aufgang, Mittagshöhe, Dämmerung, je mit eigenem Spektrum),
+Leuchten als Master/Slave verbinden, Sektionen zu Gruppen bündeln, Live-Vorschau ans Gerät.
+
+Das Zeichen legt beide Kernmotive übereinander: das **LED-Panel** als 5×5-Punktfeld und die
+**Tageskurve** als Leuchtmuster darin. Fünf Punkte leuchten und beschreiben den Verlauf —
+tief, steiler Anstieg, Plateau, weicher Abfall. Das restliche Feld bleibt schwach sichtbar:
+Programm auf Hardware.
 
 ## About the Design Files
-Die Dateien in diesem Bundle sind **Design-Referenzen**: das Zeichen liegt als saubere SVG vor,
-`Straton Logo.dc.html` ist der Explorations-Canvas (alle Varianten, HTML-Prototyp — kein
-Produktionscode). Aufgabe ist es, das Logo in der bestehenden Umgebung der App zu integrieren
-(Flutter, React Native, React, SwiftUI …) und die Assets für App-Icon, Splash, Favicon und
-Kopfzeile daraus zu erzeugen. Die SVGs sind so gezeichnet, dass sie 1:1 übernommen werden können.
+Die SVGs in diesem Bundle sind **produktionsfertige Design-Referenzen** — das Zeichen ist final
+gezeichnet und kann 1:1 übernommen werden. `Straton Logo.dc.html` ist der Explorations-Canvas
+mit allen bisherigen Varianten (Turn 1–8) und dient nur als Referenz, nicht als Produktionscode.
+Aufgabe der Implementierung: das Logo in die bestehende App-Umgebung (Flutter, React Native,
+React, SwiftUI …) einsetzen und daraus App-Icon, Splash, Favicon und Kopfzeilen-Lockup erzeugen.
 
 ## Fidelity
-**High-fidelity.** Geometrie, Radien und Farben sind final. Das Raster ist auf ein 64×64-Feld
-konstruiert; jede Ableitung skaliert dieses Feld, statt Werte neu zu erfinden.
+**High-fidelity.** Geometrie, Radien, Deckkraft und Farben sind final. Alles ist auf ein
+64 × 64-Feld konstruiert; Ableitungen skalieren dieses Feld, statt Werte neu zu erfinden.
 
 ## Das Zeichen — Konstruktion
-- Zeichenfläche: 64 × 64 (viewBox `0 0 64 64`)
-- Neun Kreise, Radius **5**, Mittelpunkte auf x = 17 / 32 / 47 und y = 17 / 32 / 47
-- Rasterabstand 15, Randluft 12 bis zur Feldkante (17 − 5)
-- Spaltenfarben: links Violett, Mitte Royal Blue, rechts Weiss
-- Keine Verläufe, keine Schatten, keine Umrisse
+Zeichenfläche: 64 × 64 (`viewBox="0 0 64 64"`).
 
-### Farben pro Untergrund
-| Spalte | dunkler Grund | heller Grund |
-|---|---|---|
-| links (x 17) | `#7C5CFF` | `#6B49F0` |
-| Mitte (x 32) | `#3F6BFF` | `#2A55E8` |
-| rechts (x 47) | `#E8F4F6` | `#0B2530` |
+**Punktfeld:** 5 × 5 Raster, Mittelpunkte auf x und y = **8 / 20 / 32 / 44 / 56** (Pitch 12).
+- unbeleuchtete Punkte: Radius **3.4**, Farbe Akzent-Cyan `#43D1E1` bei **16 %** Deckkraft
+  (auf hellem Grund: `#0B2530` bei 16 %)
+- beleuchtete Punkte: Radius **4.6**, volle Deckkraft
 
-Auf hellem Grund ersetzt das tiefe Blau/Tinte das Weiss — sonst verschwindet die dritte Spalte.
+**Die fünf leuchtenden Punkte (die Kurve):**
+| Position (x, y) | Rolle | dunkler Grund | heller Grund |
+|---|---|---|---|
+| 8, 44 | Aufgang, tief | `#7C5CFF` Violett | `#6B49F0` |
+| 20, 32 | Anstieg | `#3F6BFF` Royal Blue | `#2A55E8` |
+| 32, 20 | Plateau links | `#E8F4F6` Weiss | `#0B2530` |
+| 44, 20 | Plateau rechts | `#E8F4F6` Weiss | `#0B2530` |
+| 56, 32 | Abfall | `#43D1E1` Cyan | `#1FA9BA` |
+
+Auf hellem Grund wird Weiss zu Tinte, sonst verschwinden die Plateau-Punkte.
+Kein Verlauf, kein Glow, kein Schatten, keine Umrisse.
 
 ### App-Symbol
-- Feld: 64 × 64, Ecke `rx 14` (≈ 22 % — bei iOS liefert das System die Maske, dort das
-  Raster auf transparentem/farbigem Feld ohne eigene Rundung exportieren)
-- Symbolfläche dunkel: `#0F1F29`; hell: `#F2F6F7`
-- Punkte füllen das Feld wie oben; kein zusätzlicher Innenrand
+- Feld 64 × 64, Ecke `rx 14` (≈ 22 %). Bei iOS die Maske dem System überlassen und das
+  Zeichen ohne eigene Rundung exportieren.
+- Symbolfläche dunkel `#0F1F29`, hell `#F2F6F7`; Punkte wie oben, kein zusätzlicher Innenrand.
 
 ### Kleinstufen (Erkennbarkeit)
-- ab 48 px: 3×3, Radius 5 → 5.5
-- 32 px und darunter: Reduktion auf **drei Punkte** (`mark-small-3dots.svg`),
-  Mittelpunkte x = 15 / 32 / 49, y = 32, Radius 8 (bei 24 px Radius 9, x = 14 / 32 / 50)
-- Nie neun Punkte unter 32 px rendern — die Punkte fallen unter 1.5 px.
+Das Feld ist unter 48 px nicht mehr lesbar und wird stufenweise fallen gelassen:
+- **≥ 48 px:** volles Feld, beleuchtete Punkte r 5, gedämpfte r 3.6 bei 18 %
+  (in der 48-px-Fassung entfällt die obere und untere Feldreihe)
+- **32 px:** kein Feld, **vier** Punkte r 7 auf der Kurve — (9,46) Violett, (24,26) Royal Blue,
+  (40,26) Weiss, (55,46) Cyan → `mark-small-32.svg`
+- **24 px:** **drei** Punkte r 8 — (10,48) Violett, (32,24) Weiss, (54,48) Cyan
+  → `mark-small-24.svg`
+- Nie das 5×5-Feld unter 32 px rendern; die gedämpften Punkte fallen unter 1 px.
 
 ### Monochrome Fassungen
-- `mark-mono-cyan.svg` — alle neun Punkte in der Leitfarbe `#43D1E1` (für Toolbars, Statuszeile)
-- `mark-mono-ink.svg` — alle Punkte in `#0B2530` (Druck, Rechnungen, Fax-Grau)
-- Invertiert: dunkle Punkte `#08121A` auf Cyan-Fläche `#43D1E1`
+- `mark-mono-cyan.svg` — alles `#43D1E1`, Feld bei 28 % (Toolbar, Statuszeile)
+- `mark-mono-ink.svg` — alles `#0B2530` (Druck, Graustufen)
+- `mark-inverted.svg` — dunkle Punkte `#08121A` auf Cyan-Fläche `#43D1E1`
 
 ## Waagerechte Fassung (Lockup)
-- Zeichen links, Schriftzug rechts, vertikal auf Mitte
-- Schriftzug: **STRATON** in Versalien, `Space Grotesk` Weight 500,
-  Laufweite `0.2em`, keine Kursive
-- Verhältnis: Schriftgrösse ≈ 0.65 × Zeichenhöhe (Zeichen 40 px → Text 26 px)
-- Abstand Zeichen ↔ Text: 16 px bei Zeichenhöhe 40 px (= 0.4 × Zeichenhöhe)
-- Textfarbe dunkel: `#E8F4F6`; hell: `#0B2530`
+- Zeichen links, Schriftzug rechts, vertikal zentriert
+- Schriftzug **STRATON**, Versalien, `Space Grotesk` Weight 500, Laufweite `0.2em`
+- Schriftgrösse ≈ 0.65 × Zeichenhöhe (Zeichen 40 px → Text 26 px)
+- Abstand Zeichen ↔ Text = 0.4 × Zeichenhöhe (40 px → 16 px)
+- Textfarbe: dunkler Grund `#E8F4F6`, heller Grund `#0B2530`
 - Schutzraum rundum: 0.4 × Zeichenhöhe
 
 ## Design Tokens
 | Token | Wert | Verwendung |
 |---|---|---|
-| accent | `#43D1E1` | Leitfarbe der App, monochromes Zeichen |
+| accent | `#43D1E1` | Leitfarbe, Punktfeld, Abfall-Punkt |
+| spectrum-violet | `#7C5CFF` / hell `#6B49F0` | Aufgang |
+| spectrum-royalblue | `#3F6BFF` / hell `#2A55E8` | Anstieg |
+| spectrum-white | `#E8F4F6` / hell `#0B2530` | Plateau |
 | bg-deep | `#08121A` | App-Hintergrund, invertierte Punkte |
 | bg-surface | `#0F1F29` | Symbolfläche dunkel |
-| ink | `#0B2530` | Text/Zeichen auf hellem Grund |
 | paper | `#F2F6F7` | Symbolfläche hell |
-| text-on-dark | `#E8F4F6` | Schriftzug dunkler Grund, dritte Spalte |
-| spectrum-violet | `#7C5CFF` / hell `#6B49F0` | Spalte links |
-| spectrum-blue | `#3F6BFF` / hell `#2A55E8` | Spalte Mitte |
-| group-violet / green / yellow | `#7C5CFF` / `#57B85E` / `#E9C63B` | Gruppen in der App (nicht im Logo 4a) |
+| ink | `#0B2530` | Text/Zeichen auf hellem Grund |
+| field-opacity | 0.16 (mono 0.28) | unbeleuchtete LEDs |
 | radius-icon | 22 % der Kantenlänge | App-Symbol |
 | type-wordmark | Space Grotesk 500, tracking 0.2em, Versalien | Schriftzug |
 
+Die App-Gruppenfarben (`#7C5CFF` Violett, `#57B85E` Grün, `#E9C63B` Gelb) bleiben der
+Oberfläche vorbehalten; das Logo mischt sie nicht.
+
 ## Assets in diesem Bundle
-- `mark-color.svg` — Zeichen ohne Fläche, Spektrumfarben (Primärfassung)
+- `mark-color.svg` — Primärfassung, ohne Fläche (dunkler Grund)
+- `mark-light.svg` — Fassung für hellen Grund, ohne Fläche
 - `icon-dark.svg` / `icon-light.svg` — App-Symbol mit Fläche und Rundung
-- `mark-mono-cyan.svg` / `mark-mono-ink.svg` — einfarbige Fassungen
-- `mark-small-3dots.svg` — Kleinfassung ≤ 32 px
-- `lockup-dark.svg` / `lockup-light.svg` — waagerechte Fassung mit Schriftzug
-  (Text ist als `<text>` gesetzt — für Auslieferung in Pfade wandeln oder Space Grotesk einbetten)
-- `Straton Logo.dc.html` — Explorations-Canvas mit allen Varianten (Referenz, kein Produktionscode)
+- `mark-mono-cyan.svg` / `mark-mono-ink.svg` / `mark-inverted.svg`
+- `mark-small-32.svg` / `mark-small-24.svg` — Kleinstufen
+- `lockup-dark.svg` / `lockup-light.svg` — waagerechte Fassung
+  (Schriftzug ist `<text>`; für Auslieferung in Pfade wandeln oder Space Grotesk einbetten)
+- `Straton Logo.dc.html` — Explorations-Canvas, Referenz
 
 ## Umsetzungshinweise
-- Nur das SVG ausliefern, keine PNG-Nachzeichnungen; für App-Store-Icons aus `icon-dark.svg`
-  in 1024 px rastern.
-- Space Grotesk (Google Fonts, Weight 500) mitliefern oder den Schriftzug als Pfade einbetten.
-- Keine Effekte ergänzen: kein Glow, kein Schatten, keine Verläufe — das Zeichen ist flach.
-- Die Gruppenfarben (Violett/Grün/Gelb) bleiben der Oberfläche vorbehalten; das Logo mischt sie nicht.
+- SVG ausliefern, keine PNG-Nachzeichnungen; App-Store-Icon aus `icon-dark.svg` in 1024 px rastern.
+- Space Grotesk (Google Fonts, Weight 500) mitliefern oder Schriftzug als Pfade einbetten.
+- Keine Effekte ergänzen — das Zeichen ist flach; die schwachen Punkte sind Deckkraft, kein Blur.
+- Wenn die App das Logo animiert: nur die fünf Kurvenpunkte nacheinander aufleuchten lassen
+  (Aufgang → Plateau → Abfall), Feld unangetastet.
