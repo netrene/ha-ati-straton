@@ -28,6 +28,18 @@ const GRIDS = {
   "60": { label: "1 h · 10 %", t: 3600, v: 10 },
 };
 const HISTORY_DEPTH = 40;
+// Housing dimensions in cm (docs/modelle.md). A section is the same ~47×16 cm
+// module on both ranges — the Flex lines them up lengthwise, the Pro stands
+// them side by side. Everything is drawn from these three numbers, so there are
+// no vendor images involved and sections can be coloured and tapped.
+const MODELS = {
+  "straton flex 51": { l: 47.8, b: 16, pro: false },
+  "straton flex 102": { l: 95.2, b: 16, pro: false },
+  "straton flex 153": { l: 142.5, b: 16, pro: false },
+  "straton pro 102": { l: 33, b: 47, pro: true },
+  "straton pro 153": { l: 47, b: 47, pro: true },
+  "straton pro 204": { l: 61, b: 47, pro: true },
+};
 const TPL_META = [
   ["plateau", "Plateau", "Anlauf → langes Plateau → Abstieg. SPS, Mixed."],
   ["bolus", "Bolus", "2-h-Block am Start, langer Auslauf. SPS."],
@@ -79,6 +91,15 @@ class ATIStratonProgramPanel extends HTMLElement {
     this._origin = null; // origins of a running group move (§8)
     this._delta = { t: 0, v: 0 }; // total delta from those origins
     this._history = []; // undo stack, depth HISTORY_DEPTH (§11)
+    // Overall intensity as a NON-DESTRUCTIVE factor (§11): the stored values
+    // stay untouched, the factor sits on top. That is what makes even 0 %
+    // reversible — it is only baked into the values when saving.
+    this._factor = 1;
+  }
+
+  /** Effective output of a stored value: base × overall factor. */
+  _eff(value) {
+    return Math.max(0, Math.min(100, Math.round((Number(value) || 0) * this._factor * 10) / 10));
   }
 
   // ---- selection helpers (read views on _sel + _selection) ----
@@ -301,6 +322,14 @@ class ATIStratonProgramPanel extends HTMLElement {
   }
 
   _onInput(event) {
+    const factor = event.target.closest('[data-action="factor"]');
+    if (factor) {
+      this._factor = (Number(factor.value) || 0) / 100;
+      this._dirty = true;
+      this._pushPreview();
+      this._render();
+      return;
+    }
     const slider = event.target.closest('[data-action="preview-time"]');
     if (slider) {
       const seconds = Number(slider.value) || 0;
@@ -341,7 +370,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     if (select) {
       this._entryId = select.value;
       this._timelineId = "";
-      this._edit = null; this._sel = -1; this._dirty = false;
+      this._edit = null; this._sel = -1; this._dirty = false; this._factor = 1; this._history = [];
       const program = this._program();
       if (program && program.timelines.length) this._timelineId = String(program.timelines[0].id);
       this._render();
@@ -385,7 +414,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       this._view = btn.dataset.view; this._render();
     } else if (a === "tab") {
       this._timelineId = btn.dataset.id;
-      this._edit = null; this._sel = -1; this._dirty = false;
+      this._edit = null; this._sel = -1; this._dirty = false; this._factor = 1; this._history = [];
       this._render();
     } else if (a === "node") {
       const i = Number(btn.dataset.i);
@@ -399,7 +428,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     } else if (a === "delpoint") {
       this._delPoint();
     } else if (a === "discard") {
-      this._edit = null; this._sel = -1; this._dirty = false; this._render();
+      this._edit = null; this._sel = -1; this._dirty = false; this._factor = 1; this._history = []; this._render();
     } else if (a === "tool") {
       this._tool = btn.dataset.tool; this._render();
     } else if (a === "tpl") {
@@ -480,7 +509,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     if (!this._edit) return;
     const nodes = this._editNodes().map((n) => ({
       time: Math.round(Number(n.time) || 0),
-      value: Number(n.value) || 0,
+      value: this._eff(n.value),
       color_id: n.color && n.color.id,
     }));
     this._hass.connection
@@ -519,7 +548,7 @@ class ATIStratonProgramPanel extends HTMLElement {
           timeline_id: Number(this._edit.tid),
           index: this._sel,
           time: Math.round(Number(n.time) || 0),
-          value: Number(n.value) || 0,
+          value: this._eff(n.value),
           palette: n.color || undefined,
         })
       )
@@ -555,6 +584,73 @@ class ATIStratonProgramPanel extends HTMLElement {
             : ""
         }
       </div>`;
+  }
+
+  /**
+   * Scale drawing of one lamp (§13) — sections in their group's colour, an LED
+   * dot grid, the section number on a dark disc, and a cable stub at section 1.
+   *
+   * The stub is the point of the whole thing: on a Flex, section 1 sits on the
+   * cable side (confirmed at the device), so the user can map the numbering
+   * onto the tank without trying it out.
+   */
+  _lampGraphic(lamp, program) {
+    const sections = lamp.sections || [];
+    if (!sections.length) return "";
+    const model = MODELS[String(lamp.type || "").toLowerCase()];
+    const isPro = model ? model.pro : false;
+    // Fall back to a Flex-like bar when the model is unknown.
+    const lenCm = model ? model.l : 47.5 * sections.length;
+    const widCm = model ? model.b : 16;
+
+    const W = 560;
+    const H = Math.min(150, Math.round((W * widCm) / lenCm));
+    const w = Math.round((H * lenCm) / widCm);
+    const rand = w * 0.012, luft = w * 0.008;
+    const nutzB = w - 2 * rand;
+    const sekBr = (nutzB - (sections.length - 1) * luft) / sections.length;
+    const ecke = H * 0.1;
+    const cols = isPro ? 3 : 17, rows = isPro ? 17 : 3;
+
+    const groupColor = (name) => {
+      const t = (program.timelines || []).find((x) => x.name === name);
+      return (t && t.linecolor) || "var(--muted)";
+    };
+
+    const parts = sections.map((s, i) => {
+      const x = rand + i * (sekBr + luft);
+      const y = rand;
+      const h = H - 2 * rand;
+      const fill = groupColor(s.group);
+      const lit = this._blinking === s.external_id;
+      // LED dots turn to mush below ~5 px spacing — then leave them out.
+      const dx = sekBr / (cols + 1), dy = h / (rows + 1);
+      let dots = "";
+      if (Math.min(dx, dy) >= 5) {
+        for (let c = 1; c <= cols; c++) {
+          for (let r = 1; r <= rows; r++) {
+            dots += `<circle cx="${(x + c * dx).toFixed(1)}" cy="${(y + r * dy).toFixed(1)}" r="1.3" class="led"/>`;
+          }
+        }
+      }
+      return `
+        <g class="sect ${lit ? "lit" : ""}" ${s.spot_id != null ? `data-action="indicate" data-spot="${s.spot_id}" data-ext="${this._esc(s.external_id)}"` : ""}>
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${sekBr.toFixed(1)}" height="${h.toFixed(1)}"
+            rx="${ecke.toFixed(1)}" fill="${this._esc(fill)}" fill-opacity="0.85" class="sect-r"/>
+          ${dots}
+          <circle cx="${(x + sekBr / 2).toFixed(1)}" cy="${(y + h / 2).toFixed(1)}" r="${Math.min(sekBr, h) * 0.22}" class="sect-disc"/>
+          <text x="${(x + sekBr / 2).toFixed(1)}" y="${(y + h / 2 + 4).toFixed(1)}" text-anchor="middle" class="sect-num">${i + 1}</text>
+        </g>`;
+    }).join("");
+
+    const stub = Math.min(w, H) * 0.09;
+    return `
+      <svg class="lampsvg" viewBox="${-stub} 0 ${w + stub} ${H}" role="img"
+        aria-label="${this._esc(lamp.type || "Leuchte")} mit ${sections.length} Sektionen">
+        <line x1="${-stub}" y1="${H / 2}" x2="0" y2="${H / 2}" class="cable"/>
+        <rect x="0" y="0" width="${w}" height="${H}" rx="${(ecke * 1.4).toFixed(1)}" class="housing"/>
+        ${parts}
+      </svg>`;
   }
 
   /** Blink one section at the lamp — changes nothing, just shows which is which. */
@@ -777,6 +873,7 @@ class ATIStratonProgramPanel extends HTMLElement {
             <strong>${this._esc(l.role)}</strong> <span class="muted">${this._esc(l.type || "Straton Flex")}</span>
           </div>
           <div class="lamp-meta">${meta}</div>
+          <div class="lampfig">${this._lampGraphic(l, program)}</div>
           <div class="tiles">${tiles}</div>
         </div>`;
     }).join("");
@@ -805,11 +902,14 @@ class ATIStratonProgramPanel extends HTMLElement {
       .join("");
     return `
       <div class="tabs">${tabs}</div>
-      <section class="card pad readonly-note">
-        <div class="row-top"><span class="row-name">Intensität (geplant, jetzt)</span>
-          <span class="row-val">${this._fmt(timeline.current_intensity)} %</span></div>
-        <div class="bar"><span class="fill" style="width:${Math.max(0, Math.min(100, Number(timeline.current_intensity) || 0))}%"></span></div>
-        <p class="hint">Gesamt-Skalierung &amp; Speichern kommen mit dem Schreibzugriff (R2).</p>
+      <section class="card pad">
+        <div class="row-top"><span class="row-name">Gesamt-Intensität</span>
+          <span class="row-val">${Math.round(this._factor * 100)} %</span></div>
+        <input class="fslider" type="range" min="0" max="100" step="1"
+          value="${Math.round(this._factor * 100)}" data-action="factor" aria-label="Gesamt-Intensität">
+        <p class="hint">Skaliert die ganze Kurve, ohne die gespeicherten Werte zu verändern —
+          auch 0 % lässt sich zurückdrehen. Erst beim Speichern wird der Faktor eingerechnet.
+          Geplant jetzt: <b>${this._fmt(this._eff(timeline.current_intensity))} %</b></p>
       </section>
       <section class="card">
         <div class="curve-head"><span class="label" style="margin:0">Kurve · ${this._esc(timeline.name || "Gruppe")}</span>
@@ -917,7 +1017,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     const line = timeline.linecolor || "var(--acc)";
     const X = (s) => pl + (Math.max(0, Math.min(86400, Number(s) || 0)) / 86400) * iw;
     const Y = (v) => pt + (1 - Math.max(0, Math.min(100, Number(v) || 0)) / 100) * ih;
-    const pts = nodes.map((n) => ({ x: X(n.time), y: Y(n.value), n }));
+    const pts = nodes.map((n) => ({ x: X(n.time), y: Y(this._eff(n.value)), n }));
     const path = pts.map((p, i) => `${i ? "L" : "M"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
     const area = pts.length ? `${path} L ${pts[pts.length - 1].x.toFixed(1)} ${pt + ih} L ${pts[0].x.toFixed(1)} ${pt + ih} Z` : "";
     const nowX = X(this._nowSeconds());
@@ -961,7 +1061,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       : this._preview && this._previewTime != null
       ? this._previewTime
       : this._nowSeconds();
-    const level = sel ? Number(sel.value) || 0 : this._interpValue(nodes, at);
+    const level = this._eff(sel ? Number(sel.value) || 0 : this._interpValue(nodes, at));
     const color = sel ? sel.color : this._colorAt(nodes, at);
     if (!color) return `<div class="muted">Kein Spektrum.</div>`;
     const values = (color.values || []).slice().sort((a, b) => (a.sort || 0) - (b.sort || 0));
@@ -1224,9 +1324,10 @@ class ATIStratonProgramPanel extends HTMLElement {
       type: "ati_straton/program/save",
       entry_id: this._entryId,
       timeline_id: Number(this._edit.tid),
+      // The lamp only stores values, so the factor is baked in here (§11).
       nodes: this._editNodes().map((n) => ({
         time: Math.round(Number(n.time) || 0),
-        value: Number(n.value) || 0,
+        value: this._eff(n.value),
         color_id: n.color && n.color.id,
       })),
       dry_run: dryRun,
@@ -1267,6 +1368,9 @@ class ATIStratonProgramPanel extends HTMLElement {
         this._dirty = false;
         this._edit = null;
         this._sel = -1;
+        this._selection = new Set();
+        this._history = [];
+        this._factor = 1; // baked into the values now — must not apply twice
         this._error = "";
         this._load();
       })
@@ -1394,6 +1498,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       .tile-l { display: block; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
       .tile-v { display: block; margin-top: 6px; font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
       .tile-g { display: block; margin-top: 4px; font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+      .fslider { width: 100%; margin: 10px 0 4px; accent-color: var(--acc); }
       .curve-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
       .gsel { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
       .gsel select { min-height: 32px; padding: 0 8px; }
@@ -1434,6 +1539,18 @@ class ATIStratonProgramPanel extends HTMLElement {
       .pv-txt { font-size: 12.5px; color: var(--muted); flex: 1 1 200px; }
       .pv-txt b { color: var(--text); font-variant-numeric: tabular-nums; }
       .pv-slider { flex: 1 1 100%; accent-color: var(--acc); }
+      /* lamp graphic (§13): drawn from the model's measurements, no photos */
+      .lampfig { margin: 0 0 12px; }
+      .lampsvg { display: block; width: 100%; max-width: 560px; height: auto; }
+      .housing { fill: var(--card2); stroke: var(--border-strong); stroke-width: 1; }
+      .cable { stroke: var(--border-strong); stroke-width: 3; stroke-linecap: round; }
+      .sect { cursor: pointer; }
+      .sect-r { stroke: var(--card); stroke-width: 1; }
+      .sect:hover .sect-r { fill-opacity: 1; }
+      .sect.lit .sect-r { fill-opacity: 1; stroke: var(--acc); stroke-width: 2.5; }
+      .led { fill: #fff; fill-opacity: .35; }
+      .sect-disc { fill: rgba(0,0,0,.45); }
+      .sect-num { fill: #fff; font-size: 12px; font-weight: 700; }
       .lamps-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
       .tile-btn { cursor: pointer; text-align: left; font: inherit; color: inherit; width: 100%; }
       .tile-btn:hover { border-color: color-mix(in srgb, var(--acc) 55%, var(--border)); }
