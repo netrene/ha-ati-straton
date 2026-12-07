@@ -3,9 +3,9 @@
     "step": {
       "user": {
         "title": "ATI Straton Flex",
-        "description": "Mit der lokalen ATI Straton Flex Weboberflaeche verbinden.",
+        "description": "Wähle eine im Netz gefundene Leuchte ({found} gefunden) oder gib ihre Adresse ein. Arbeiten mehrere Leuchten zusammen, die Master-Leuchte wählen. Hinweis: Die Leuchte erlaubt nur eine Anmeldung gleichzeitig — Home Assistant, die ATI-Weboberfläche und Apps sperren sich gegenseitig aus.",
         "data": {
-          "host": "Host oder URL",
+          "host": "Leuchte (Adresse)",
           "username": "Benutzername",
           "password": "Passwort"
         }

@@ -333,10 +333,30 @@ class ATIStratonProgramPanel extends HTMLElement {
     });
     if (this._history.length > HISTORY_DEPTH) this._history.shift();
   }
+  /** Palette library plus palettes a loaded template brought along. */
+  _allColors() {
+    const lib = (this._program() && this._program().colors) || [];
+    const ids = new Set(lib.map((c) => String(c.id)));
+    return [...lib, ...(this._newColorsView || []).filter((c) => !ids.has(String(c.id)))];
+  }
+
+  /** One undo step covering several groups (a template can touch many). */
+  _snapshotGroups(tids) {
+    if (!this._edit) return;
+    this._touch();
+    const multi = {};
+    for (const t of tids) {
+      if (this._edit.groups[t]) multi[t] = JSON.parse(JSON.stringify(this._edit.groups[t]));
+    }
+    this._history.push({ tid: this._edit.tid, multi });
+    if (this._history.length > HISTORY_DEPTH) this._history.shift();
+  }
   _undo() {
     const last = this._history.pop();
     if (!last) return;
-    if (this._edit) this._edit.groups[last.tid] = last.nodes;
+    if (this._edit && last.multi) {
+      for (const t of Object.keys(last.multi)) this._edit.groups[t] = last.multi[t];
+    } else if (this._edit) this._edit.groups[last.tid] = last.nodes;
     this._edit.tid = last.tid;
     this._timelineId = last.tid;
     this._touch();
@@ -487,7 +507,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     if (select) {
       this._entryId = select.value;
       this._timelineId = "";
-      this._edit = null; this._sel = -1; this._dirty = false; this._history = []; this._intBase = null; this._hidden = new Set();
+      this._edit = null; this._sel = -1; this._dirty = false; this._history = []; this._intBase = null; this._hidden = new Set(); this._newColors = []; this._newColorsView = [];
       const program = this._program();
       if (program && program.timelines.length) this._timelineId = String(program.timelines[0].id);
       this._render();
@@ -496,7 +516,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     const pal = event.target.closest('select[name="palette"]');
     if (pal) {
       const node = this._selNode();
-      const colors = (this._program() && this._program().colors) || [];
+      const colors = this._allColors();
       const chosen = colors.find((c) => String(c.id) === pal.value);
       if (node && chosen) {
         // Points reference a palette by id; the lamp is written the palette id
@@ -531,7 +551,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       this._view = btn.dataset.view; this._render();
     } else if (a === "tab") {
       this._timelineId = btn.dataset.id;
-      this._edit = null; this._sel = -1; this._dirty = false; this._history = []; this._intBase = null; this._hidden = new Set();
+      this._edit = null; this._sel = -1; this._dirty = false; this._history = []; this._intBase = null; this._hidden = new Set(); this._newColors = []; this._newColorsView = [];
       this._render();
     } else if (a === "node") {
       const i = Number(btn.dataset.i);
@@ -545,7 +565,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     } else if (a === "delpoint") {
       this._delPoint();
     } else if (a === "discard") {
-      this._edit = null; this._sel = -1; this._dirty = false; this._history = []; this._intBase = null; this._hidden = new Set(); this._render();
+      this._edit = null; this._sel = -1; this._dirty = false; this._history = []; this._intBase = null; this._hidden = new Set(); this._newColors = []; this._newColorsView = []; this._render();
     } else if (a === "tool") {
       this._tool = btn.dataset.tool; this._render();
     } else if (a === "tpl") {
@@ -589,6 +609,20 @@ class ATIStratonProgramPanel extends HTMLElement {
       this._deleteSelected();
     } else if (a === "undo") {
       this._undo();
+    } else if (a === "psel") {
+      this._selectPreset(Number(btn.dataset.id)); this._render();
+    } else if (a === "pband") {
+      if (this._pset) this._pset.intensity = Number(btn.dataset.v); this._render();
+    } else if (a === "pstep" && this._pset) {
+      const d = Number(btn.dataset.d), ps = this._pset, f = btn.dataset.field;
+      if (f === "intensity") ps.intensity = Math.max(0, Math.min(100, ps.intensity + d * 5));
+      else if (f === "start") ps.start = Math.max(0, Math.min(ps.end - 900, ps.start + d * 900));
+      else ps.end = Math.max(ps.start + 900, Math.min(86400, ps.end + d * 900));
+      this._render();
+    } else if (a === "pgroup" && this._pset) {
+      const t = btn.dataset.tid; if (this._pset.groups.has(t)) this._pset.groups.delete(t); else this._pset.groups.add(t); this._render();
+    } else if (a === "pload") {
+      this._loadPreset();
     } else if (a === "toggle-group") {
       const tid = btn.dataset.tid;
       if (this._hidden.has(tid)) this._hidden.delete(tid);
@@ -632,7 +666,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     if (!this._edit) return;
     this._hass.connection
       .sendMessagePromise(
-        this._previewMsg("start", { groups: this._allGroupsPayload() })
+        this._previewMsg("start", { groups: this._allGroupsPayload(), new_colors: this._newColors || [] })
       )
       .then(() => {
         this._preview = true;
@@ -1126,7 +1160,7 @@ class ATIStratonProgramPanel extends HTMLElement {
         <button class="sbtn" data-action="adj" data-field="${field}" data-d="1" ${field === "time" && isEnd ? "disabled" : ""}>+</button></div>`;
     const palColor = (sel.color && sel.color.bgColor) || "var(--acc)";
     const curId = sel.color && sel.color.id;
-    const colors = (this._program() && this._program().colors) || [];
+    const colors = this._allColors();
     const options = colors.length
       ? colors.map((c) => `<option value="${this._esc(String(c.id))}" ${String(c.id) === String(curId) ? "selected" : ""}>${this._esc(c.name)}${c.disabled === false ? " · eigen" : ""}</option>`).join("")
       : `<option selected>${this._esc((sel.color && sel.color.name) || "–")}</option>`;
@@ -1232,14 +1266,118 @@ class ATIStratonProgramPanel extends HTMLElement {
       this._tplPal = ((own || colors[0] || {}).name) || null;
     }
     const ttab = (id, label) => `<button class="ttab ${this._tool === id ? "on" : ""}" data-action="tool" data-tool="${id}">${label}</button>`;
-    const tabs = `<div class="tooltabs">${ttab("vorlagen", "Vorlagen")}${ttab("wolken", "Wolken")}${ttab("raender", "Ränder")}${ttab("zeit", "Zeit")}</div>`;
+    const tabs = `<div class="tooltabs">${ttab("programme", "Programme")}${ttab("vorlagen", "Formen")}${ttab("wolken", "Wolken")}${ttab("raender", "Ränder")}${ttab("zeit", "Zeit")}</div>`;
     const body =
-      this._tool === "vorlagen" ? this._toolVorlagen(colors)
+      this._tool === "programme" ? this._toolProgramme(program)
+      : this._tool === "vorlagen" ? this._toolVorlagen(colors)
       : this._tool === "wolken" ? this._toolWolken()
       : this._tool === "raender" ? this._toolRaender()
       : this._tool === "zeit" ? this._toolZeit()
       : "";
     return `<section class="card pad"><p class="label" style="margin:0 0 10px">Werkzeuge</p>${tabs}<div class="toolbody">${body}</div></section>`;
+  }
+
+  /**
+   * The lamp's own program templates. Loading only fills the editor — the lamp
+   * computes the curve but stores nothing; saving goes through the normal,
+   * checked path.
+   */
+  _toolProgramme(program) {
+    if (this._presets === undefined) {
+      this._presets = null;
+      this._hass.connection
+        .sendMessagePromise({ type: "ati_straton/presettings/list", entry_id: this._entryId })
+        .then((r) => { this._presets = r.presettings || []; this._render(); })
+        .catch((e) => { this._presets = []; this._error = (e && e.message) || "Vorlagen nicht lesbar."; this._render(); });
+    }
+    if (this._presets === null) return `<p class="muted">Vorlagen werden gelesen…</p>`;
+    if (!this._presets.length) return `<p class="muted">Die Leuchte meldet keine Programmvorlagen.</p>`;
+    const sel = this._presets.find((p) => p.id === this._pselId) || null;
+    const list = this._presets.map((p) => `
+      <button class="prow ${sel && sel.id === p.id ? "on" : ""}" data-action="psel" data-id="${p.id}">
+        <b>${this._esc(p.title)}</b>
+        <span>${this._esc([p.group, p.description].filter(Boolean).join(" · "))}</span>
+        <small>${this._secToHHMM(p.start)}–${this._secToHHMM(p.end)}</small>
+      </button>`).join("");
+    if (!sel) return `<p class="muted" style="margin:0 0 10px">Vorlage wählen — sie ersetzt die Kurven der gewählten Gruppen im Editor. Gespeichert wird erst mit „Speichern“.</p><div class="plist">${list}</div>`;
+    const ps = this._pset;
+    const bands = (sel.intensities || []).map((b) => `
+      <button class="btn ${ps.intensity === b.preferred ? "primary" : ""}" data-action="pband" data-v="${b.preferred}" title="${this._esc(b.description || "")}">
+        ${this._esc(b.title || "")} · ${b.preferred} %</button>`).join("");
+    const step = (field, label, value) => `
+      <div class="stepper-row"><span class="sl">${label}</span>
+        <button class="sbtn" data-action="pstep" data-field="${field}" data-d="-1">−</button>
+        <span class="sval">${value}</span>
+        <button class="sbtn" data-action="pstep" data-field="${field}" data-d="1">+</button></div>`;
+    const groups = (program.timelines || []).map((t) => {
+      const on = ps.groups.has(String(t.id));
+      return `<button class="gchip ${on ? "on" : ""}" data-action="pgroup" data-tid="${this._esc(String(t.id))}">
+        <span class="gdot" style="background:${this._esc(t.linecolor || "var(--muted)")}"></span>${this._esc(t.name || t.id)}</button>`;
+    }).join("");
+    return `
+      <div class="plist">${list}</div>
+      <div class="pform">
+        ${bands ? `<p class="muted" style="margin:10px 0 6px">Lichtgewöhnung der Korallen</p><div class="btn-row">${bands}</div>` : ""}
+        <div class="tpl-inputs" style="margin-top:10px">
+          ${step("intensity", "Intensität", ps.intensity + " %")}
+          ${step("start", "Start", this._secToHHMM(ps.start))}
+          ${step("end", "Ende", this._secToHHMM(ps.end))}
+        </div>
+        <p class="muted" style="margin:6px 0">Für Gruppen</p>
+        <div class="gsel-groups">${groups}</div>
+        <button class="btn primary full" data-action="pload" ${ps.groups.size && !this._ploading ? "" : "disabled"}>
+          ${this._ploading ? "Wird berechnet…" : "In den Editor laden"}</button>
+      </div>`;
+  }
+
+  _selectPreset(id) {
+    const p = (this._presets || []).find((x) => x.id === id);
+    if (!p) return;
+    this._pselId = id;
+    const peak = Math.round(this._peakAll()) || 60;
+    this._pset = {
+      intensity: p.default_intensity != null ? Number(p.default_intensity) : peak,
+      start: Number(p.start) || 0,
+      end: Number(p.end) || 86400,
+      groups: new Set(this._edit ? [this._edit.tid] : []),
+    };
+  }
+
+  _loadPreset() {
+    const ps = this._pset;
+    if (!ps || !ps.groups.size || this._ploading) return;
+    this._ploading = true;
+    this._render();
+    this._hass.connection
+      .sendMessagePromise({
+        type: "ati_straton/presettings/load",
+        entry_id: this._entryId,
+        presetting_id: this._pselId,
+        intensity: ps.intensity,
+        start: ps.start,
+        end: ps.end,
+        groups: [...ps.groups].map(Number),
+      })
+      .then((r) => {
+        this._ploading = false;
+        const got = (r.groups || []).filter((g) => this._edit && this._edit.groups[String(g.id)]);
+        if (!got.length) { this._error = "Die Leuchte hat keine Kurve zurückgegeben."; this._render(); return; }
+        this._snapshotGroups(got.map((g) => String(g.id)));
+        for (const g of got) {
+          // _finalize sorts and sets type/index, so the day edges stay locked.
+          this._edit.groups[String(g.id)] = this._finalize((g.nodes || []).slice());
+        }
+        const known = new Set((this._newColors || []).map((c) => c._id));
+        this._newColors = [...(this._newColors || []), ...(r.new_colors || []).filter((c) => !known.has(c._id))];
+        this._newColorsView = [...(this._newColorsView || []), ...(r.new_colors_view || []).filter((c) => !known.has(c.id))];
+        this._sel = -1;
+        this._selection = new Set();
+        this._dirty = true;
+        this._error = "";
+        this._pushPreview();
+        this._render();
+      })
+      .catch((e) => { this._ploading = false; this._error = (e && e.message) || "Vorlage konnte nicht geladen werden."; this._render(); });
   }
 
   _toolWolken() {
@@ -1481,6 +1619,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       type: "ati_straton/program/save",
       entry_id: this._entryId,
       groups: this._allGroupsPayload(),
+      new_colors: this._newColors || [],
       confirm_warnings: confirmWarnings,
     };
   }
@@ -1513,6 +1652,8 @@ class ATIStratonProgramPanel extends HTMLElement {
         this._history = [];
         this._intBase = null;
         this._hidden = new Set();
+        this._newColors = [];
+        this._newColorsView = [];
         this._error = "";
         this._load();
       })
@@ -1772,6 +1913,13 @@ class ATIStratonProgramPanel extends HTMLElement {
       .tpl-mini { flex: 0 0 auto; width: 72px; height: 34px; display: block; }
       .tpl-txt { display: flex; flex-direction: column; gap: 2px; } .tpl-txt b { font-size: 13.5px; } .tpl-txt span { font-size: 11.5px; color: var(--muted); }
       .btn.full { width: 100%; }
+      .plist { display: flex; flex-direction: column; gap: 6px; }
+      .prow { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; text-align: left; border: 1px solid var(--border);
+        background: var(--card); color: var(--text); border-radius: 10px; padding: 9px 12px; cursor: pointer; font: inherit; }
+      .prow b { font-size: 13.5px; } .prow span { grid-column: 1; font-size: 11.5px; color: var(--muted); }
+      .prow small { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+      .prow.on { border-color: var(--acc); background: var(--acc-soft); }
+      .pform { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
       .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
       .btn-row .btn { flex: 1; min-width: 88px; }
       .spectrum { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }

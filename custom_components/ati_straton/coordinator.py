@@ -297,7 +297,11 @@ class ATIStratonCoordinator(DataUpdateCoordinator[ATIStratonData]):
             _LOGGER.debug("Optional ATI Straton endpoint failed: %s", err)
             return None
 
-    async def async_apply_timelines(self, timelines: list[dict[str, Any]]) -> None:
+    async def async_apply_timelines(
+        self,
+        timelines: list[dict[str, Any]],
+        colors: list[dict[str, Any]] | None = None,
+    ) -> None:
         """Persist a modified timelines list (read-modify-write).
 
         Callers read ``self.data.timelines``, patch a copy, and pass it here;
@@ -321,7 +325,11 @@ class ATIStratonCoordinator(DataUpdateCoordinator[ATIStratonData]):
         2026-07-26, see docs/api-write.md.
         """
         data = self.data
-        await self.client.put_data(timelines, data.spots, data.colors)
+        # `colors` is only passed when a loaded template brought palettes the
+        # library does not have yet; otherwise the library goes back unchanged.
+        await self.client.put_data(
+            timelines, data.spots, colors if colors is not None else data.colors
+        )
         await self.async_request_refresh()
 
 

@@ -17,6 +17,7 @@ from .api import (
     ATIStratonCannotConnect,
     ATIStratonResponseError,
 )
+from .discovery import async_find_lamps
 from .const import (
     CONF_AUTO_SAVE,
     CONF_HOST,
@@ -46,6 +47,10 @@ class ATIStratonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for ATI Straton Flex."""
 
     VERSION = 1
+
+    def __init__(self) -> None:
+        """Initialize the flow."""
+        self._found: dict[str, str] | None = None  # serial -> ip, from discovery
 
     @staticmethod
     @callback
@@ -84,11 +89,45 @@ class ATIStratonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._abort_if_unique_id_configured(updates={CONF_HOST: data[CONF_HOST]})
                 return self.async_create_entry(title=str(info["title"]), data=data)
 
+        if self._found is None:
+            self._found = await async_find_lamps()
+        configured = {
+            str(entry.data.get(CONF_HOST, "")).replace("http://", "").replace("https://", "")
+            for entry in self._async_current_entries(include_ignore=False)
+        } | {
+            str(entry.unique_id)
+            for entry in self._async_current_entries(include_ignore=False)
+        }
+        offers = [
+            selector.SelectOptionDict(value=ip, label=f"Straton {serial} ({ip})")
+            for serial, ip in sorted(self._found.items(), key=lambda item: item[1])
+            if ip not in configured and serial not in configured
+        ]
+        if offers:
+            # Found lamps as choices; any other address can still be typed in.
+            host_field: Any = selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=offers,
+                    custom_value=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            )
+            host_default = offers[0]["value"]
+        else:
+            host_field = str
+            host_default = None
+
+        host_key = (
+            vol.Required(CONF_HOST, default=host_default)
+            if host_default
+            else vol.Required(CONF_HOST)
+        )
         return self.async_show_form(
             step_id="user",
+            description_placeholders={"found": str(len(offers))},
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_HOST): str,
+                    host_key: host_field,
                     vol.Required(CONF_USERNAME, default="admin"): str,
                     vol.Required(CONF_PASSWORD): selector.TextSelector(
                         selector.TextSelectorConfig(

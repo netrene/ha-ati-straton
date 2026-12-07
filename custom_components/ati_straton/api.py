@@ -29,6 +29,8 @@ ENDPOINT_PAR_TABLE = "/api/par-table"
 ENDPOINT_DATA = "/api/data"
 ENDPOINT_TIMELINES_FILE = "/api/timelines-file"
 ENDPOINT_INDICATE_SPOTS = "/api/indicate-spots"
+ENDPOINT_PRESETTINGS = "/api/presettings"
+ENDPOINT_LOAD_PRESETTINGS = "/load-presettings"  # note: no /api prefix
 ENDPOINT_PREVIEW = "/api/preview"
 SOCKET_PATH = "/socket.io/?EIO=4&transport=websocket"
 
@@ -191,6 +193,36 @@ class ATIStratonApiClient:
         a restart, which is exactly what one wants to restore from.
         """
         return await self._get(ENDPOINT_TIMELINES_FILE)
+
+    async def get_presettings(self) -> list[dict[str, Any]]:
+        """Return the program templates (factory and custom in one list)."""
+        payload = await self._get(ENDPOINT_PRESETTINGS)
+        if not isinstance(payload, list):
+            return []
+        return [item for item in payload if isinstance(item, dict)]
+
+    async def get_translations(self, language: str) -> dict[str, str]:
+        """Return the lamp's own text table (template titles are keys into it).
+
+        Read at runtime so no vendor text has to ship with the integration.
+        Falls back to an empty table; unknown keys are then shown as they are.
+        """
+        try:
+            payload = await self._get(f"/lang/lang-{language}.json")
+        except ATIStratonApiError:
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    async def load_presetting(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Compute a template for the given groups — nothing is stored.
+
+        The lamp answers with the resulting program; it only becomes permanent
+        when saved through the normal (checked, write-guarded) save path.
+        """
+        result = await self._request("POST", ENDPOINT_LOAD_PRESETTINGS, json=body)
+        if not isinstance(result, dict):
+            raise ATIStratonResponseError("load-presettings did not return an object")
+        return result
 
     async def indicate_spots(self, spot_ids: list[int]) -> None:
         """Make sections blink so the user can tell which one is which.

@@ -3,9 +3,9 @@
     "step": {
       "user": {
         "title": "ATI Straton Flex",
-        "description": "Connect to the local ATI Straton Flex web interface.",
+        "description": "Pick a lamp found on your network ({found} found) or type its address. If several lamps work together, choose the master. Note: the lamp allows only one login at a time — Home Assistant, the ATI web interface and apps lock each other out.",
         "data": {
-          "host": "Host or URL",
+          "host": "Lamp (address)",
           "username": "Username",
           "password": "Password"
         }

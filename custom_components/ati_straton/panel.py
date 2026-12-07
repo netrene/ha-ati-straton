@@ -27,7 +27,7 @@ PANEL_COMPONENT_NAME = "ati-straton-program-panel"
 PANEL_ICON = "mdi:chart-bell-curve"
 PANEL_TITLE = "ATI Straton"
 # Bump on every panel.js change to bust the browser cache and re-register.
-PANEL_VERSION = "0.20.0"
+PANEL_VERSION = "0.21.0"
 PANEL_FILE = "frontend/panel.js"
 PANEL_MODULE_URL = f"/ati_straton/panel-{PANEL_VERSION}.js"
 
@@ -36,6 +36,8 @@ WS_PROGRAM_SAVE = f"{DOMAIN}/program/save"
 WS_PROGRAM_BACKUP = f"{DOMAIN}/program/backup"
 WS_SPOT_INDICATE = f"{DOMAIN}/spot/indicate"
 WS_PREVIEW = f"{DOMAIN}/preview"
+WS_PRESETTINGS_LIST = f"{DOMAIN}/presettings/list"
+WS_PRESETTINGS_LOAD = f"{DOMAIN}/presettings/load"
 
 # The lamp's web server refuses request bodies above 1 MiB (HTTP 413) before
 # storing anything. Checked before sending; warned from 80 %.
@@ -63,6 +65,8 @@ async def async_setup_panel(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, websocket_program_backup)
         websocket_api.async_register_command(hass, websocket_spot_indicate)
         websocket_api.async_register_command(hass, websocket_preview)
+        websocket_api.async_register_command(hass, websocket_presettings_list)
+        websocket_api.async_register_command(hass, websocket_presettings_load)
         data[WEBSOCKET_REGISTERED] = True
 
     frontend_panels = hass.data.get("frontend_panels", {})
@@ -123,6 +127,8 @@ async def websocket_program_list(
         # Warnings stop the write once; the caller shows them and sends again
         # with this flag. Rejections are never overridable.
         vol.Optional("confirm_warnings", default=False): bool,
+        # Palettes a loaded template brought along that the library lacks.
+        vol.Optional("new_colors", default=[]): [dict],
     }
 )
 @websocket_api.async_response
@@ -147,7 +153,10 @@ async def websocket_program_save(
 
     try:
         report = await _apply_saved_nodes(
-            coordinator, msg["groups"], msg.get("confirm_warnings", False)
+            coordinator,
+            msg["groups"],
+            msg.get("confirm_warnings", False),
+            msg.get("new_colors") or [],
         )
     except ATIStratonWriteDisabled:
         connection.send_error(
@@ -229,6 +238,7 @@ async def websocket_spot_indicate(
         vol.Required("action"): vol.In(["start", "node", "time", "stop"]),
         vol.Optional("timeline_id"): vol.Coerce(int),
         vol.Optional("groups"): [dict],
+        vol.Optional("new_colors"): [dict],
         vol.Optional("index"): vol.Coerce(int),
         vol.Optional("time"): vol.Coerce(int),
         vol.Optional("value"): vol.Coerce(float),
@@ -257,7 +267,9 @@ async def websocket_preview(
     live = coordinator.get_live()
     try:
         if action == "start":
-            timelines, _ = _build_saved_timelines(coordinator, msg.get("groups") or [])
+            timelines, _ = _build_saved_timelines(
+                coordinator, msg.get("groups") or [], msg.get("new_colors") or []
+            )
             await live.async_start_preview(timelines)
         elif action == "node":
             await live.async_preview_node(
@@ -279,6 +291,179 @@ async def websocket_preview(
         return
     connection.send_result(
         msg["id"], {"ok": True, "active": live.preview_active, "connected": live.connected}
+    )
+
+
+def _language(hass: HomeAssistant, requested: str | None) -> str:
+    """Map a Home Assistant language to one of the lamp's text tables."""
+    code = (requested or getattr(hass.config, "language", "") or "de").lower()
+    return "de_DE" if code.startswith("de") else "en_US"
+
+
+def _resolve_presetting(preset: dict[str, Any], texts: dict[str, str]) -> dict[str, Any]:
+    """Turn a template into display data.
+
+    Factory templates carry text keys, resolved via the lamp's own table (keys
+    taken from the answer, never built from the id). Custom templates carry the
+    user's free text as title and an empty description.
+    """
+    is_custom = bool(preset.get("isCustom"))
+
+    def text(key: Any) -> str:
+        key = str(key or "")
+        return texts.get(key, key)
+
+    title = str(preset.get("title") or "") if is_custom else text(preset.get("title"))
+    description = "" if is_custom else text(preset.get("description"))
+    if description == str(preset.get("description") or "") and description.isupper():
+        description = ""  # an unresolved key is no help to anyone
+    timerange = preset.get("timerange") if isinstance(preset.get("timerange"), dict) else {}
+    bands = []
+    for band in preset.get("intensities") or []:
+        if not isinstance(band, dict):
+            continue
+        rng = band.get("range") if isinstance(band.get("range"), dict) else {}
+        bands.append(
+            {
+                "min": rng.get("min", -1),
+                "max": rng.get("max", 101),
+                "title": text(band.get("title")),
+                "description": text(band.get("description")),
+                "color": band.get("color"),
+                "preferred": band.get("preferred"),
+            }
+        )
+    return {
+        "id": preset.get("_id"),
+        "title": title or f"Vorlage {preset.get('_id')}",
+        "description": description,
+        "group": text(preset.get("group")),
+        "is_custom": is_custom,
+        "start": timerange.get("start", 0),
+        "end": timerange.get("end", 86400),
+        "default_intensity": preset.get("defaultIntensity"),
+        "intensities": bands,
+    }
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_PRESETTINGS_LIST,
+        vol.Required("entry_id"): str,
+        vol.Optional("language"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_presettings_list(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """List the lamp's program templates with readable names."""
+    coordinator = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
+    if not isinstance(coordinator, ATIStratonCoordinator):
+        connection.send_error(msg["id"], "not_found", "ATI Straton entry not found")
+        return
+    try:
+        presets = await coordinator.client.get_presettings()
+        texts = await coordinator.client.get_translations(
+            _language(hass, msg.get("language"))
+        )
+    except ATIStratonApiError as err:
+        connection.send_error(msg["id"], "presettings_failed", str(err))
+        return
+    connection.send_result(
+        msg["id"],
+        {
+            "presettings": [
+                _resolve_presetting(p, texts) for p in presets if not p.get("disabled")
+            ]
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_PRESETTINGS_LOAD,
+        vol.Required("entry_id"): str,
+        vol.Required("presetting_id"): vol.Coerce(int),
+        vol.Required("intensity"): vol.Coerce(int),
+        vol.Required("start"): vol.Coerce(int),
+        vol.Required("end"): vol.Coerce(int),
+        vol.Required("groups"): [vol.Coerce(int)],
+    }
+)
+@websocket_api.async_response
+async def websocket_presettings_load(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Compute a template for the chosen groups and hand back their new curves.
+
+    Nothing is stored: the result goes into the editor, and only the normal
+    save path (checked, write-guarded) makes it permanent.
+    """
+    coordinator = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
+    if not isinstance(coordinator, ATIStratonCoordinator):
+        connection.send_error(msg["id"], "not_found", "ATI Straton entry not found")
+        return
+    if not msg["groups"]:
+        connection.send_error(msg["id"], "invalid_request", "Keine Gruppe gewählt")
+        return
+    if not (0 <= msg["intensity"] <= 100 and 0 <= msg["start"] < msg["end"] <= 86400):
+        connection.send_error(msg["id"], "invalid_request", "Ungültige Intensität oder Zeit")
+        return
+    try:
+        presets = await coordinator.client.get_presettings()
+        preset = next((p for p in presets if p.get("_id") == msg["presetting_id"]), None)
+        if preset is None:
+            connection.send_error(msg["id"], "not_found", "Vorlage nicht gefunden")
+            return
+        # The lamp expects the template itself plus four fields.
+        body = {
+            **preset,
+            "intensity": msg["intensity"],
+            "start": msg["start"],
+            "end": msg["end"],
+            "groups": msg["groups"],
+        }
+        result = await coordinator.client.load_presetting(body)
+    except ATIStratonApiError as err:
+        connection.send_error(msg["id"], "load_failed", str(err))
+        return
+    if result.get("valid") is False:
+        connection.send_error(msg["id"], "load_failed", "Die Leuchte hat die Vorlage abgelehnt")
+        return
+
+    data = coordinator.data
+    library = {c.get("_id"): c for c in data.colors}
+    returned = [c for c in result.get("colors") or [] if isinstance(c, dict)]
+    lookup = {**{c.get("_id"): c for c in returned}, **library}
+    new_colors = [c for c in returned if c.get("_id") not in library]
+
+    timelines = result.get("timelines") or result.get("lines") or []
+    wanted = {str(g) for g in msg["groups"]}
+    groups_out = []
+    for timeline in timelines:
+        if not isinstance(timeline, dict) or str(timeline.get("_id")) not in wanted:
+            continue
+        nodes = []
+        for node in timeline.get("nodes") or []:
+            if not isinstance(node, dict):
+                continue
+            color = node.get("color") if isinstance(node.get("color"), dict) else {}
+            full = lookup.get(color.get("_id"), color)
+            nodes.append(_node_payload({**node, "color": full}))
+        groups_out.append({"id": timeline.get("_id"), "nodes": nodes})
+
+    connection.send_result(
+        msg["id"],
+        {
+            "groups": groups_out,
+            "new_colors": new_colors,
+            "new_colors_view": [_color_payload(c) for c in new_colors],
+        },
     )
 
 
@@ -386,9 +571,23 @@ def _unassigned_sections(data: Any) -> list[str]:
     ]
 
 
+def _merged_colors(
+    library: list[dict[str, Any]], new_colors: list[dict[str, Any]] | None
+) -> list[dict[str, Any]]:
+    """Library plus palettes a loaded template brought along (by unseen _id)."""
+    known = {c.get("_id") for c in library}
+    extra = [
+        c
+        for c in (new_colors or [])
+        if isinstance(c, dict) and c.get("_id") is not None and c.get("_id") not in known
+    ]
+    return list(library) + extra
+
+
 def _build_saved_timelines(
     coordinator: ATIStratonCoordinator,
     groups: list[dict[str, Any]],
+    new_colors: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Build the full program to send, plus a report of what it would change.
 
@@ -401,7 +600,8 @@ def _build_saved_timelines(
     if not groups:
         raise ATIStratonResponseError("Keine Gruppen zum Speichern")
 
-    colors_by_id = {c.get("_id"): c.get("name") for c in data.colors}
+    colors = _merged_colors(data.colors, new_colors)
+    colors_by_id = {c.get("_id"): c.get("name") for c in colors}
     timelines = copy.deepcopy(data.timelines)
     changes: list[str] = []
     names: list[str] = []
@@ -470,7 +670,7 @@ def _build_saved_timelines(
             names.append(name)
             changes.extend(f"{name} · {line}" for line in group_changes)
 
-    body = {"timelines": timelines, "spots": data.spots, "colors": data.colors}
+    body = {"timelines": timelines, "spots": data.spots, "colors": colors}
     unassigned = _unassigned_sections(data)
     if unassigned:
         problems.append(
@@ -504,7 +704,9 @@ def _build_saved_timelines(
         "warnings": warnings,
         "body_size": body_size,
         "node_count": node_count,
+        "new_colors": len(colors) - len(data.colors),
     }
+    report["_colors"] = colors if len(colors) != len(data.colors) else None
     return timelines, report
 
 
@@ -512,12 +714,14 @@ async def _apply_saved_nodes(
     coordinator: ATIStratonCoordinator,
     groups: list[dict[str, Any]],
     confirm_warnings: bool,
+    new_colors: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Write the full program — unless there are warnings nobody has read yet."""
-    timelines, report = _build_saved_timelines(coordinator, groups)
+    timelines, report = _build_saved_timelines(coordinator, groups, new_colors)
+    colors = report.pop("_colors")
     if report["warnings"] and not confirm_warnings:
         return {**report, "written": False, "needs_confirmation": True}
-    await coordinator.async_apply_timelines(timelines)
+    await coordinator.async_apply_timelines(timelines, colors)
     return {**report, "written": True, "needs_confirmation": False}
 
 
