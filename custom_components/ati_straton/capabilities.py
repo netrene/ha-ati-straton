@@ -20,6 +20,11 @@ CHANNELS_G1: tuple[str, ...] = ("UV", "V", "RB", "B", "LC", "W", "R")
 # Second generation: no UV channel.
 CHANNELS_G2: tuple[str, ...] = ("V", "RB", "B", "LC", "W", "R")
 
+# Relative channel power per generation, in the order of the channel set.
+# Used to weight the computed spectrum.
+POWER_G1: tuple[float, ...] = (49.0, 70.0, 57.0, 118.0, 59.0, 116.0, 15.0)
+POWER_G2: tuple[float, ...] = (49.0, 114.0, 118.0, 59.0, 116.0, 15.0)
+
 _G2 = re.compile(r"(^|[^a-z0-9])g2([^a-z0-9]|$)")
 
 
@@ -37,11 +42,18 @@ class LampCapabilities:
     live_preview: bool
     backup_file: bool
     power_and_par: bool
+    # One entry per generation present: (label, channels, power). A mixed group
+    # gets two — one palette looks different on each generation.
+    spectrum_sets: tuple[tuple[str, tuple[str, ...], tuple[float, ...]], ...] = ()
 
     def as_payload(self) -> dict[str, Any]:
         """Return a JSON-friendly dict for the panel."""
         data = asdict(self)
         data["channels"] = list(self.channels)
+        data["spectrum_sets"] = [
+            {"label": label, "channels": list(ch), "power": list(pw)}
+            for label, ch, pw in self.spectrum_sets
+        ]
         return data
 
 
@@ -70,8 +82,12 @@ def capabilities_for(kind: str, device_types: Iterable[Any]) -> LampCapabilities
         generation, channels = "G1", CHANNELS_G1
     else:
         generation, channels = "mixed", CHANNELS_G1
+    g1 = ("G1", CHANNELS_G1, POWER_G1)
+    g2 = ("G2", CHANNELS_G2, POWER_G2)
+    sets = {"G2": (g2,), "mixed": (g1, g2)}.get(generation, (g1,))
     return LampCapabilities(
         kind=kind,
+        spectrum_sets=sets,
         channels=channels,
         generation=generation,
         sections=True,

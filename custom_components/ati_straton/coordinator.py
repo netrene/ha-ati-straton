@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import deque
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, time
@@ -36,6 +37,8 @@ class ATIStratonData:
     uptime: dict[str, Any]
     demo: dict[str, Any] | None
     par_table: list[dict[str, Any]]
+    # Mean of the last three ADC readings; set by the coordinator.
+    adc_smoothed: float | None = None
 
     @property
     def device_id(self) -> str | None:
@@ -215,14 +218,48 @@ class ATIStratonData:
     def estimated_watts(self) -> int | None:
         """Return estimated total power in watts.
 
-        Calibration: watts ≈ current ADC / 5.5
-        (e.g. adc 187 → 34 W).
+        watts = adc × 0.1875 (≈ adc / 5.33), from the mean of the last three
+        readings so the value does not jump with every poll. At least 1 W as
+        soon as there is any light at all.
         """
+        adc = self._adc()
+        if adc is None:
+            return None
+        watts = round(adc * WATTS_PER_ADC)
+        return max(1, watts) if adc > 0 else 0
+
+    def _adc(self) -> float | None:
+        if self.adc_smoothed is not None:
+            return self.adc_smoothed
         try:
-            adc = float(self.current.get("adc"))
+            return float(self.current.get("adc"))
         except (TypeError, ValueError):
             return None
-        return max(0, round(adc / 5.5))
+
+    @property
+    def load_percent(self) -> int:
+        """Return the load in percent of the lamp's own warning level (`warn`)."""
+        adc = self._adc()
+        try:
+            warn = float(self.current.get("warn"))
+        except (TypeError, ValueError):
+            return 0
+        if adc is None or warn <= 0:
+            return 0
+        return min(100, round(adc / warn * 100))
+
+    def par_value(self, factor: float | None) -> int | None:
+        """Return PAR at one depth: watts × depth factor × damping.
+
+        Above 50 % load the output is damped linearly, down to 90 % at full
+        load — without it bright programs would read consistently too high.
+        """
+        watts = self.estimated_watts
+        if watts is None or factor is None:
+            return None
+        load = self.load_percent
+        damping = 1 - 0.2 * (load - 50) / 100 if load > 50 else 1.0
+        return max(0, round(watts * factor * damping))
 
 
 class ATIStratonCoordinator(DataUpdateCoordinator[ATIStratonData]):
@@ -244,6 +281,7 @@ class ATIStratonCoordinator(DataUpdateCoordinator[ATIStratonData]):
         self.entry = entry
         self.client = client
         self.last_successful_refresh: datetime | None = None
+        self._adc_history: deque[float] = deque(maxlen=3)
         # Live preview channel, created on first use (see live.py).
         self.live: Any = None
 
@@ -295,7 +333,16 @@ class ATIStratonCoordinator(DataUpdateCoordinator[ATIStratonData]):
             uptime=uptime,
             demo=demo,
             par_table=par_table,
+            adc_smoothed=self._smooth_adc(current),
         )
+
+    def _smooth_adc(self, current: dict[str, Any]) -> float | None:
+        """Keep the last three ADC readings and return their mean."""
+        try:
+            self._adc_history.append(float(current.get("adc")))
+        except (TypeError, ValueError):
+            return None
+        return sum(self._adc_history) / len(self._adc_history)
 
     async def _async_optional(self, func: Any) -> Any:
         """Fetch optional data without failing the whole update."""
@@ -358,6 +405,11 @@ def external_device_id(value: Any) -> str | None:
         return None
     return str(value).split(":", 1)[0]
 
+
+# Watts per ADC step (≈ 1 / 5.33).
+WATTS_PER_ADC = 0.00025 / 8 * 24 / 0.004
+# PAR values from here on are flagged as high.
+PAR_WARN = 600
 
 # One section carries 51 LEDs on every model, so the number in deviceType
 # ("Straton Flex 153") divided by 51 gives the section count. See docs/modelle.md.

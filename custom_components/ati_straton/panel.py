@@ -17,6 +17,7 @@ from homeassistant.core import HomeAssistant, callback
 from .api import ATIStratonApiError, ATIStratonResponseError, ATIStratonWriteDisabled
 from .const import CONF_LAMP_KIND, DOMAIN, LAMP_KIND_PRO_FLEX, PANEL_URL
 from .coordinator import (
+    PAR_WARN,
     ATIStratonCoordinator,
     current_timeline_value,
     first_present,
@@ -27,7 +28,7 @@ PANEL_COMPONENT_NAME = "ati-straton-program-panel"
 PANEL_ICON = "mdi:chart-bell-curve"
 PANEL_TITLE = "ATI Straton"
 # Bump on every panel.js change to bust the browser cache and re-register.
-PANEL_VERSION = "0.23.0"
+PANEL_VERSION = "0.24.0"
 PANEL_FILE = "frontend/panel.js"
 PANEL_MODULE_URL = f"/ati_straton/panel-{PANEL_VERSION}.js"
 
@@ -921,21 +922,21 @@ def _lamps_payload(data: Any) -> list[dict[str, Any]]:
 
 
 def _par_payload(data: Any) -> list[dict[str, Any]]:
-    """Return PAR per depth (watts × depth factor), verified 2026-07-19."""
-    watts = data.estimated_watts
+    """Return the estimated PAR per depth (see ATIStratonData.par_value)."""
     result: list[dict[str, Any]] = []
     for entry in data.par_table:
         try:
             factor = float(entry.get("factor"))
         except (TypeError, ValueError):
             factor = None
-        value = (
-            max(0, round(watts * factor))
-            if watts is not None and factor is not None
-            else None
-        )
+        value = data.par_value(factor)
         result.append(
-            {"label": entry.get("label"), "factor": factor, "value": value}
+            {
+                "label": entry.get("label"),
+                "factor": factor,
+                "value": value,
+                "high": value is not None and value >= PAR_WARN,
+            }
         )
     return result
 

@@ -29,6 +29,68 @@ const GRIDS = {
 };
 const HISTORY_DEPTH = 40;
 
+// ---- Computed spectrum (not measured — the lamp reports no spectral data) ----
+// Gaussian bands per palette channel: [centre nm, FWHM nm, share within the
+// channel]. Phosphor channels (LC, W) carry a narrow pump plus a broad hump.
+const SPEC_BANDS = {
+  UV: [[405, 22, 1]],
+  V: [[420, 18.4, 1]],
+  RB: [[450, 26.6, 1]],
+  B: [[470, 29, 1]],
+  LC: [[440.5, 25, 0.8186], [546.3, 70.1, 0.1814]],
+  W: [[446.7, 23.9, 0.225], [587.4, 170.7, 0.775]],
+  R: [[625, 30, 1]],
+};
+// Radiant output per channel, relative to royal blue.
+const SPEC_RADIANCE = { UV: 0.3861, V: 0.401, RB: 1.0, B: 0.9071, LC: 0.7426, W: 1.6363, R: 0.3416 };
+const SPEC_FROM = 370, SPEC_TO = 720, SPEC_STEP = 2, SPEC_GRID = 50;
+const FWHM_TO_SIGMA = 2.3548;
+
+/**
+ * Spectrum for channel levels (0..1), weighted by channel power and radiance.
+ * Bands are normalised by AREA, not by peak — otherwise the broad white hump
+ * would stand as high as royal blue. The result is scaled to its own maximum,
+ * so dimming keeps the shape; all channels off gives a flat zero line.
+ */
+function spectrumCurve(channels, levels, power) {
+  const n = Math.min(channels.length, levels.length);
+  const out = [];
+  for (let nm = SPEC_FROM; nm <= SPEC_TO; nm += SPEC_STEP) {
+    let sum = 0;
+    for (let k = 0; k < n; k++) {
+      const level = Math.max(0, Math.min(1, Number(levels[k]) || 0));
+      if (level <= 0) continue;
+      const weight = power && power.length >= n ? Number(power[k]) || 0 : 1;
+      const strength = level * weight * (SPEC_RADIANCE[channels[k]] || 0);
+      if (strength <= 0) continue;
+      for (const [centre, fwhm, share] of SPEC_BANDS[channels[k]] || []) {
+        const sigma = fwhm / FWHM_TO_SIGMA;
+        const amp = share / (sigma * Math.sqrt(2 * Math.PI));
+        const d = (nm - centre) / sigma;
+        sum += strength * amp * Math.exp(-0.5 * d * d);
+      }
+    }
+    out.push(sum);
+  }
+  const max = Math.max(...out);
+  return max > 0 ? out.map((v) => v / max) : out;
+}
+
+/** Approximate visible colour of a wavelength (gamma 0.8, dimmed at the edges). */
+function waveColor(nm) {
+  let r, g, b;
+  if (nm < 440) [r, g, b] = [(440 - nm) / 600, 0, 1];
+  else if (nm < 490) [r, g, b] = [0, (nm - 440) / 50, 1];
+  else if (nm < 510) [r, g, b] = [0, 1, (510 - nm) / 20];
+  else if (nm < 580) [r, g, b] = [(nm - 510) / 70, 1, 0];
+  else if (nm < 645) [r, g, b] = [1, (645 - nm) / 65, 0];
+  else [r, g, b] = [1, 0, 0];
+  let f = nm < 420 ? 0.3 + (0.7 * (nm - 350)) / 70 : nm > 700 ? 0.3 + (0.7 * (800 - nm)) / 100 : 1;
+  f = Math.max(0, Math.min(1, f));
+  const k = (v) => Math.round(255 * Math.pow(Math.max(0, Math.min(1, v)) * f, 0.8));
+  return `rgb(${k(r)},${k(g)},${k(b)})`;
+}
+
 /**
  * Straton app symbol (docs/logo/HANDOFF.md, variant 6a).
  *
@@ -1024,7 +1086,93 @@ class ATIStratonProgramPanel extends HTMLElement {
         <p class="label">Gruppen</p>
         <div class="list">${groups || `<div class="row"><div class="row-main">Keine Gruppen</div></div>`}</div>
       </section>
+      ${this._liveSpectrum(program)}
       ${this._sektionen(program)}`;
+  }
+
+  /**
+   * "Live-Spektrum": the computed light distribution at the current time of
+   * day, for one group — the palette in force times the curve level, per
+   * channel. A mixed G1/G2 group gets one curve per generation, since the same
+   * palette looks different on each.
+   */
+  _liveSpectrum(program) {
+    const timeline = this._selectedTimeline() || (program.timelines || [])[0];
+    if (!timeline) return "";
+    const tid = String(timeline.id);
+    const nodes = (this._edit && this._edit.groups[tid]) ||
+      (timeline.nodes || []).slice().sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0));
+    const now = this._nowSeconds();
+    const level = (this._interpValue(nodes, now) || 0) / 100;
+    const color = this._colorAt(nodes, now);
+    const byName = {};
+    for (const v of (color && color.values) || []) byName[v.name] = Number(v.value) || 0;
+    const caps = program.capabilities || {};
+    const sets = (caps.spectrum_sets && caps.spectrum_sets.length)
+      ? caps.spectrum_sets
+      : [{ label: "G1", channels: ["UV", "V", "RB", "B", "LC", "W", "R"], power: [49, 70, 57, 118, 59, 116, 15] }];
+    const groups = program.timelines || [];
+    const pick = groups.length > 1
+      ? `<div class="tabs ls-groups">${groups.map((t) => `<button class="tab ${String(t.id) === tid ? "active" : ""}" data-action="tab" data-id="${this._esc(String(t.id))}">
+          <span class="gdot" style="background:${this._esc(t.linecolor || "var(--muted)")}"></span>${this._esc(t.name || t.id)}</button>`).join("")}</div>`
+      : "";
+    const charts = sets.map((set) => {
+      const levels = set.channels.map((ch) => Math.round((byName[ch] || 0) * level) / 255);
+      const head = sets.length > 1
+        ? `<p class="ls-gen">${set.label === "G2" ? "G2 · sechs Kanäle, kein UV" : "G1 · sieben Kanäle"}</p>` : "";
+      return head + this._spectrumSvg(spectrumCurve(set.channels, levels, set.power), sets.length > 1 ? 120 : 168);
+    }).join("");
+    return `
+      <section class="card pad">
+        <div class="ls-head">
+          <div><p class="label" style="margin:0">Live-Spektrum</p>
+            <span class="muted">Gerechnete Lichtverteilung 370–720 nm</span></div>
+          <span class="muted">${this._esc(timeline.name || "")} · ${this._secToHHMM(now)} · ${this._fmt(level * 100)} %</span>
+        </div>
+        ${pick}
+        ${charts}
+      </section>`;
+  }
+
+  _spectrumSvg(values, height) {
+    const W = 700, H = height, axis = 16, top = 4;
+    const bottom = H - axis, h = bottom - top;
+    const x = (nm) => ((nm - SPEC_FROM) / (SPEC_TO - SPEC_FROM)) * W;
+    const id = `sp${(this._specSeq = (this._specSeq || 0) + 1)}`;
+    const stops = [];
+    for (let nm = SPEC_FROM; nm <= SPEC_TO; nm += 5) {
+      stops.push(`<stop offset="${((nm - SPEC_FROM) / (SPEC_TO - SPEC_FROM)).toFixed(4)}" stop-color="${waveColor(nm)}"/>`);
+    }
+    const pts = values.map((v, i) => [x(SPEC_FROM + i * SPEC_STEP), bottom - h * v]);
+    const line = pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(" ");
+    const area = `M${pts[0][0].toFixed(1)} ${bottom} ${line.replace(/^M/, "L")} L${pts[pts.length - 1][0].toFixed(1)} ${bottom} Z`;
+    let grid = "";
+    for (let nm = SPEC_FROM; nm <= SPEC_TO; nm += SPEC_GRID) {
+      grid += `<line class="grid" x1="${x(nm)}" y1="${top}" x2="${x(nm)}" y2="${bottom}"/>`;
+      const anchor = nm === SPEC_FROM ? "start" : nm === SPEC_TO ? "end" : "middle";
+      grid += `<text class="axis" x="${x(nm)}" y="${H - 3}" text-anchor="${anchor}">${nm}</text>`;
+    }
+    for (let i = 0; i <= 4; i++) {
+      const y = bottom - (h * i) / 4;
+      grid += `<line class="grid" x1="0" y1="${y}" x2="${W}" y2="${y}"/>`;
+    }
+    return `
+      <svg class="spec" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gerechnetes Spektrum">
+        <defs>
+          <linearGradient id="${id}c" x1="0" x2="${W}" y1="0" y2="0" gradientUnits="userSpaceOnUse">${stops.join("")}</linearGradient>
+          <linearGradient id="${id}f" x1="0" x2="0" y1="${top}" y2="${bottom}" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#fff" stop-opacity="0"/>
+            <stop offset="0.45" stop-color="#fff" stop-opacity="0.30"/>
+            <stop offset="1" stop-color="#fff" stop-opacity="0.28"/>
+          </linearGradient>
+          <mask id="${id}m" maskUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}">
+            <rect x="0" y="${top}" width="${W}" height="${h}" fill="url(#${id}f)"/>
+          </mask>
+        </defs>
+        ${grid}
+        <path d="${area}" fill="url(#${id}c)" mask="url(#${id}m)"/>
+        <path d="${line}" fill="none" stroke="url(#${id}c)" stroke-width="2.2" stroke-linejoin="round"/>
+      </svg>`;
   }
 
   _sektionen(program) {
@@ -2154,6 +2302,11 @@ class ATIStratonProgramPanel extends HTMLElement {
       .tpl-mini { flex: 0 0 auto; width: 72px; height: 34px; display: block; }
       .tpl-txt { display: flex; flex-direction: column; gap: 2px; } .tpl-txt b { font-size: 13.5px; } .tpl-txt span { font-size: 11.5px; color: var(--muted); }
       .btn.full { width: 100%; }
+      .ls-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+      .ls-head .muted { font-size: 11.5px; }
+      .ls-groups { margin: 0 0 10px; }
+      .ls-gen { margin: 8px 0 4px; font-size: 11px; font-weight: 700; color: var(--muted); }
+      svg.spec { display: block; width: 100%; height: auto; }
       .plist { display: flex; flex-direction: column; gap: 6px; }
       .prow { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; text-align: left; border: 1px solid var(--border);
         background: var(--card); color: var(--text); border-radius: 10px; padding: 9px 12px; cursor: pointer; font: inherit; }

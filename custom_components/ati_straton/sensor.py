@@ -20,6 +20,7 @@ from homeassistant.util import slugify
 
 from .const import DOMAIN
 from .coordinator import (
+    PAR_WARN,
     ATIStratonCoordinator,
     current_timeline_value,
     first_present,
@@ -260,16 +261,16 @@ class ATIStratonPowerSensor(ATIStratonEntity, SensorEntity):
 
     @property
     def native_value(self) -> int | None:
-        """Return estimated power in watts (ADC / 5.5, verified 2026-07-19)."""
+        """Return estimated power in watts (see ATIStratonData.estimated_watts)."""
         return self.coordinator.data.estimated_watts
 
 
 class ATIStratonParSensor(ATIStratonEntity, SensorEntity):
     """Calculated PAR at a given water depth.
 
-    The lamp does not measure PAR directly. It is derived from the
-    current power draw times a depth factor from ``/api/par-table`` (verified
-    2026-07-19: PAR@depth ≈ watts × factor, e.g. 34 W × 3 = 102 @ 30 cm).
+    The lamp does not measure PAR directly. It is estimated from the power
+    draw, a depth factor from ``/api/par-table`` and a damping at high load
+    (see ``ATIStratonData.par_value``).
     """
 
     _attr_icon = "mdi:sun-wireless"
@@ -284,12 +285,8 @@ class ATIStratonParSensor(ATIStratonEntity, SensorEntity):
 
     @property
     def native_value(self) -> int | None:
-        """Return PAR = estimated watts × depth factor."""
-        watts = self.coordinator.data.estimated_watts
-        factor = self._factor
-        if watts is None or factor is None:
-            return None
-        return max(0, round(watts * factor))
+        """Return the estimated PAR at this depth."""
+        return self.coordinator.data.par_value(self._factor)
 
     @property
     def _factor(self) -> float | None:
@@ -304,7 +301,13 @@ class ATIStratonParSensor(ATIStratonEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the depth label and factor."""
-        return {"depth": self._label, "factor": self._factor}
+        value = self.native_value
+        return {
+            "depth": self._label,
+            "factor": self._factor,
+            "load_percent": self.coordinator.data.load_percent,
+            "high": value is not None and value >= PAR_WARN,
+        }
 
 
 class ATIStratonProgramGroupsSensor(ATIStratonEntity, SensorEntity):
