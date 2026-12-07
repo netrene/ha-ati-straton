@@ -27,7 +27,7 @@ PANEL_COMPONENT_NAME = "ati-straton-program-panel"
 PANEL_ICON = "mdi:chart-bell-curve"
 PANEL_TITLE = "ATI Straton"
 # Bump on every panel.js change to bust the browser cache and re-register.
-PANEL_VERSION = "0.19.2"
+PANEL_VERSION = "0.20.0"
 PANEL_FILE = "frontend/panel.js"
 PANEL_MODULE_URL = f"/ati_straton/panel-{PANEL_VERSION}.js"
 
@@ -36,6 +36,10 @@ WS_PROGRAM_SAVE = f"{DOMAIN}/program/save"
 WS_PROGRAM_BACKUP = f"{DOMAIN}/program/backup"
 WS_SPOT_INDICATE = f"{DOMAIN}/spot/indicate"
 WS_PREVIEW = f"{DOMAIN}/preview"
+
+# The lamp's web server refuses request bodies above 1 MiB (HTTP 413) before
+# storing anything. Checked before sending; warned from 80 %.
+MAX_BODY_BYTES = 1024 * 1024
 
 PANEL_REGISTERED_VERSION = "__panel_registered_version"
 STATIC_REGISTERED = "__static_registered"
@@ -116,9 +120,9 @@ async def websocket_program_list(
         vol.Required("type"): WS_PROGRAM_SAVE,
         vol.Required("entry_id"): str,
         vol.Required("groups"): [dict],
-        # Dry run is the default: a caller that forgets the flag gets a report,
-        # not a flash write to real reef hardware.
-        vol.Optional("dry_run", default=True): bool,
+        # Warnings stop the write once; the caller shows them and sends again
+        # with this flag. Rejections are never overridable.
+        vol.Optional("confirm_warnings", default=False): bool,
     }
 )
 @websocket_api.async_response
@@ -131,22 +135,20 @@ async def websocket_program_save(
 
     Read-modify-write against the coordinator's current data: only the edited
     timeline's ``nodes`` are replaced; spots and colors are passed back opaque.
-    With ``dry_run`` (the default) nothing is sent — the caller gets the change
-    list, the body size and any blocking warnings, and can show them first.
-    The real write is additionally guarded by ``write_enabled``.
+    Writes directly. Anything the lamp would refuse or that would store broken
+    data is rejected before sending; mere warnings (e.g. close to the size
+    limit) hold the write once until the caller confirms them. The write is
+    additionally guarded by ``write_enabled``.
     """
     coordinator = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
     if not isinstance(coordinator, ATIStratonCoordinator):
         connection.send_error(msg["id"], "not_found", "ATI Straton entry not found")
         return
 
-    dry_run = msg.get("dry_run", True)
     try:
-        if dry_run:
-            _, report = _build_saved_timelines(coordinator, msg["groups"])
-            report["write_enabled"] = coordinator.client.write_enabled
-        else:
-            report = await _apply_saved_nodes(coordinator, msg["groups"])
+        report = await _apply_saved_nodes(
+            coordinator, msg["groups"], msg.get("confirm_warnings", False)
+        )
     except ATIStratonWriteDisabled:
         connection.send_error(
             msg["id"], "write_disabled", "Schreibzugriff ist deaktiviert."
@@ -158,7 +160,7 @@ async def websocket_program_save(
     except ATIStratonApiError as err:
         connection.send_error(msg["id"], "write_failed", str(err))
         return
-    connection.send_result(msg["id"], {"ok": True, "dry_run": dry_run, **report})
+    connection.send_result(msg["id"], {"ok": True, **report})
 
 
 @websocket_api.websocket_command(
@@ -331,9 +333,9 @@ def _compare_pair(index: int, before: dict[str, Any], after: dict[str, Any]) -> 
 def _diff_nodes(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[str]:
     """Describe in plain German what a save would change.
 
-    The dry run exists because all three known write mistakes produced a
-    syntactically valid body and a successful response — only reading the
-    intended change out loud catches them (docs/HANDOVER-2026-07-27, H3).
+    Shown when a write is held for warnings: the known write mistakes all
+    produced a valid body and a successful response, so the change list is
+    read out in plain words before sending.
 
     Points are aligned with a sequence match, not by position: inserting one
     point shifts every later index, and a naive comparison would then report a
@@ -392,8 +394,8 @@ def _build_saved_timelines(
 
     Takes *several* groups: the overall-intensity slider scales every included
     group at once, so saving only the one on screen would drop the others'
-    scaling. Pure — nothing is sent here, so the same call backs both the dry
-    run and the real write.
+    scaling. Pure — nothing is sent here; it backs both the write and the
+    live preview. Raises on anything that must not be written.
     """
     data = coordinator.data
     if not groups:
@@ -403,6 +405,7 @@ def _build_saved_timelines(
     timelines = copy.deepcopy(data.timelines)
     changes: list[str] = []
     names: list[str] = []
+    problems: list[str] = []
     node_count = 0
 
     for group in groups:
@@ -416,15 +419,32 @@ def _build_saved_timelines(
         if target is None:
             raise ATIStratonResponseError(f"Gruppe {timeline_id} nicht gefunden")
 
+        name = str(target.get("name") or timeline_id)
         count = len(nodes)
+        if count < 2:
+            problems.append(f"{name}: mindestens zwei Stützstellen nötig")
         raw_nodes: list[dict[str, Any]] = []
+        previous: int | None = None
         for index, node in enumerate(nodes):
+            label = f"{name} · Punkt {index + 1}"
             try:
-                time_s = max(0, min(86400, int(round(float(node.get("time"))))))
-                value = max(0.0, min(100.0, float(node.get("value"))))
-            except (TypeError, ValueError) as err:
-                raise ATIStratonResponseError("Ungültige Zeit oder Intensität") from err
+                time_s = int(round(float(node.get("time"))))
+                value = float(node.get("value"))
+            except (TypeError, ValueError):
+                problems.append(f"{label}: ungültige Zeit oder Intensität")
+                continue
+            # Reject instead of clamping: a silently corrected value is a write
+            # nobody asked for.
+            if not 0 <= time_s <= 86400:
+                problems.append(f"{label}: Zeit ausserhalb des Tages")
+            if not 0.0 <= value <= 100.0:
+                problems.append(f"{label}: Intensität ausserhalb 0–100 %")
+            if previous is not None and time_s <= previous:
+                problems.append(f"{label}: Zeiten nicht streng aufsteigend")
+            previous = time_s
             color_id = node.get("color_id")
+            if color_id not in colors_by_id:
+                problems.append(f"{label}: Palette {color_id} existiert nicht")
             node_type = (
                 "first" if index == 0 else "last" if index == count - 1 else "node"
             )
@@ -438,31 +458,51 @@ def _build_saved_timelines(
                 }
             )
 
+        if raw_nodes and (raw_nodes[0]["time"] != 0 or raw_nodes[-1]["time"] != 86400):
+            problems.append(f"{name}: die Kurve muss den ganzen Tag abdecken (00:00 bis 24:00)")
+
         old_nodes = [n for n in target.get("nodes", []) if isinstance(n, dict)]
         target["nodes"] = raw_nodes
         node_count += len(raw_nodes)
 
         group_changes = _diff_nodes(old_nodes, raw_nodes)
         if group_changes:
-            name = str(target.get("name") or timeline_id)
             names.append(name)
             changes.extend(f"{name} · {line}" for line in group_changes)
 
     body = {"timelines": timelines, "spots": data.spots, "colors": data.colors}
-    warnings: list[str] = []
     unassigned = _unassigned_sections(data)
     if unassigned:
-        warnings.append(
+        problems.append(
             "Sektionen ohne Gruppe: "
             + ", ".join(unassigned)
             + " — die Leuchte würde das Speichern ablehnen (ERROR_UNASSIGNED_SPOTS)."
         )
 
+    # Same serialisation as the request itself (aiohttp's json=).
+    body_size = len(json.dumps(body).encode())
+    warnings: list[str] = []
+    if body_size > MAX_BODY_BYTES:
+        problems.append(
+            f"Programm zu gross ({body_size / 1024:.0f} kB, Grenze "
+            f"{MAX_BODY_BYTES / 1024:.0f} kB) — die Leuchte würde es ablehnen."
+        )
+    elif body_size >= MAX_BODY_BYTES * 0.8:
+        warnings.append(
+            f"Programm nahe an der Grössengrenze ({body_size / 1024:.0f} von "
+            f"{MAX_BODY_BYTES / 1024:.0f} kB)."
+        )
+
+    # Rejections stay rejections: nothing that would be refused or would write
+    # broken data leaves this function.
+    if problems:
+        raise ATIStratonResponseError("; ".join(problems[:8]))
+
     report = {
         "group": ", ".join(names) if names else "—",
         "changes": changes,
         "warnings": warnings,
-        "body_size": len(json.dumps(body, ensure_ascii=False)),
+        "body_size": body_size,
         "node_count": node_count,
     }
     return timelines, report
@@ -471,13 +511,14 @@ def _build_saved_timelines(
 async def _apply_saved_nodes(
     coordinator: ATIStratonCoordinator,
     groups: list[dict[str, Any]],
+    confirm_warnings: bool,
 ) -> dict[str, Any]:
-    """Write the full program and return what was changed."""
+    """Write the full program — unless there are warnings nobody has read yet."""
     timelines, report = _build_saved_timelines(coordinator, groups)
-    if report["warnings"]:
-        raise ATIStratonResponseError(report["warnings"][0])
+    if report["warnings"] and not confirm_warnings:
+        return {**report, "written": False, "needs_confirmation": True}
     await coordinator.async_apply_timelines(timelines)
-    return report
+    return {**report, "written": True, "needs_confirmation": False}
 
 
 def _program_payload(entry_id: str, coordinator: ATIStratonCoordinator) -> dict[str, Any]:

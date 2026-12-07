@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass
 from datetime import UTC, datetime, time
 import logging
@@ -308,6 +310,11 @@ class ATIStratonCoordinator(DataUpdateCoordinator[ATIStratonData]):
         ``GET /api/spots`` never reports the real assignment, and the lamp
         rebuilds it from ``timelines[].spots``, which wins. Do not "fix" those
         nulls by filling in guessed values — that silently rewires sections.
+        Open point for mixed G1/G2 setups (not verified at a device): GET
+        /api/colors is reportedly filtered to the channels of the *connected*
+        lamp. With a G2 as the lamp we talk to, the UV values of every palette
+        would be missing from what we read — and therefore from what we write
+        back, which a G1 in the same group would lose. Irrelevant for two G1.
         Assigning sections means maintaining *both* lists (object inside its
         group's ``spots`` **and** a matching ``_timelineId``); until the
         integration offers that, leave it alone. Verified at the device
@@ -462,3 +469,19 @@ def _node_value(node: dict[str, Any]) -> float | None:
         return float(node.get("value"))
     except (TypeError, ValueError):
         return None
+
+
+def release_tuple(value: Any) -> tuple[int, int] | None:
+    """Parse a firmware release like "2024.4-beta" into (2024, 4)."""
+    match = re.match(r"\s*(\d{4})\.(\d+)", str(value or ""))
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def firmware_too_old(release: Any, minimum: str) -> bool | None:
+    """Return True/False, or None when the release cannot be read."""
+    have, need = release_tuple(release), release_tuple(minimum)
+    if have is None or need is None:
+        return None
+    return have < need

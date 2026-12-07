@@ -277,6 +277,7 @@ class ATIStratonApiClient:
         except ClientError as err:
             raise ATIStratonCannotConnect("Cannot connect to ATI Straton") from err
 
+        login_page = False
         async with response:
             if response.status in (401, 403):
                 if retry_auth:
@@ -292,9 +293,19 @@ class ATIStratonApiClient:
                 ) from err
             except ValueError as err:
                 text = await response.text()
-                raise ATIStratonResponseError(
-                    f"{endpoint} returned invalid JSON: {text[:80]}"
-                ) from err
+                if retry_auth and _looks_like_login_page(text):
+                    login_page = True
+                else:
+                    raise ATIStratonResponseError(
+                        f"{endpoint} returned invalid JSON: {text[:80]}"
+                    ) from err
+        # Belt and braces: the lamp answers an expired session with 401, but an
+        # HTML page where JSON was expected means the same thing. Log in again
+        # and retry exactly once.
+        if login_page:
+            await self.login()
+            return await self._get(endpoint, retry_auth=False)
+        raise ATIStratonResponseError(f"{endpoint} returned no data")
 
     async def _request(
         self,
@@ -321,6 +332,7 @@ class ATIStratonApiClient:
         except ClientError as err:
             raise ATIStratonCannotConnect("Cannot connect to ATI Straton") from err
 
+        login_page = False
         async with response:
             if response.status in (401, 403):
                 if retry_auth:
@@ -338,10 +350,23 @@ class ATIStratonApiClient:
                 ) from err
             except ValueError as err:
                 text = await response.text()
-                raise ATIStratonResponseError(
-                    f"{endpoint} returned invalid JSON: {text[:80]}"
-                ) from err
+                if retry_auth and _looks_like_login_page(text):
+                    login_page = True
+                else:
+                    raise ATIStratonResponseError(
+                        f"{endpoint} returned invalid JSON: {text[:80]}"
+                    ) from err
+        if login_page:
+            await self.login()
+            return await self._request(method, endpoint, json=json, retry_auth=False)
+        raise ATIStratonResponseError(f"{endpoint} returned no data")
 
     def _url(self, endpoint: str) -> str:
         """Return an absolute URL for an endpoint."""
         return urljoin(f"{self._base_url}/", endpoint.lstrip("/"))
+
+
+def _looks_like_login_page(text: str) -> bool:
+    """Return whether a non-JSON answer is an HTML page (the login form)."""
+    head = text.lstrip()[:200].lower()
+    return head.startswith("<") and ("<html" in head or "<!doctype" in head or "<form" in head or "<head" in head)

@@ -1221,7 +1221,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       <div class="sp-head">${head}
         <span class="sp-pal"><span class="dot" style="background:${this._esc(color.bgColor || "var(--acc)")}"></span>
           ${this._esc(color.name || "Spektrum")} · ${this._fmt(level)} %</span></div>
-      <div class="channels">${bars}</div>`;
+      <div class="channels" style="--chan-count:${values.length}">${bars}</div>`;
   }
 
   // ----- tools (templates) -----
@@ -1476,45 +1476,35 @@ class ATIStratonProgramPanel extends HTMLElement {
     return out;
   }
 
-  _saveMessage(dryRun) {
+  _saveMessage(confirmWarnings) {
     return {
       type: "ati_straton/program/save",
       entry_id: this._entryId,
       groups: this._allGroupsPayload(),
-      dry_run: dryRun,
+      confirm_warnings: confirmWarnings,
     };
   }
 
-  /** Step 1: ask what the save would change — nothing is sent to the lamp yet. */
-  _save() {
+  /**
+   * Save writes directly. The backend rejects anything the lamp would refuse
+   * or that would store broken data (shown as an error); mere warnings hold
+   * the write once and open "Vor dem Senden lesen".
+   */
+  _save(confirmWarnings = false) {
     const program = this._program();
     if (!program || !program.write_enabled || !this._edit || !this._dirty || this._saving) return;
     this._saving = true;
     this._render();
     this._hass.connection
-      .sendMessagePromise(this._saveMessage(true))
-      .then((report) => {
+      .sendMessagePromise(this._saveMessage(confirmWarnings))
+      .then((res) => {
         this._saving = false;
-        this._plan = report;
-        this._error = "";
-        this._render();
-      })
-      .catch((err) => {
-        this._saving = false;
-        this._error = (err && err.message) || "Prüfung fehlgeschlagen.";
-        this._render();
-      });
-  }
-
-  /** Step 2: the user has seen the change list and confirmed. */
-  _confirmSave() {
-    if (!this._edit || this._saving) return;
-    this._saving = true;
-    this._render();
-    this._hass.connection
-      .sendMessagePromise(this._saveMessage(false))
-      .then(() => {
-        this._saving = false;
+        if (res && res.needs_confirmation) {
+          this._plan = res;
+          this._error = "";
+          this._render();
+          return;
+        }
         this._plan = null;
         this._dirty = false;
         this._edit = null;
@@ -1534,7 +1524,13 @@ class ATIStratonProgramPanel extends HTMLElement {
       });
   }
 
-  /** The dry-run report: what would be written, before anything is sent. */
+  /** The warnings were read — send anyway. */
+  _confirmSave() {
+    if (!this._edit || this._saving) return;
+    this._save(true);
+  }
+
+  /** Only shown when the backend held the write because of warnings. */
   _planDialog() {
     const p = this._plan;
     if (!p) return "";
@@ -1542,25 +1538,20 @@ class ATIStratonProgramPanel extends HTMLElement {
     const warnings = p.warnings || [];
     const list = changes.length
       ? `<ul class="plan-list">${changes.map((c) => `<li>${this._esc(c)}</li>`).join("")}</ul>`
-      : `<p class="muted" style="margin:0 0 10px">Keine Änderungen gegenüber dem gespeicherten Stand.</p>`;
-    const warn = warnings.length
-      ? `<div class="plan-warn">${warnings.map((w) => this._esc(w)).join("<br>")}</div>`
       : "";
-    const blocked = warnings.length > 0;
     return `
       <div class="plan-back" data-action="plan-cancel"></div>
       <div class="plan">
         <div class="plan-head">
-          <strong>Vor dem Speichern</strong>
-          <span class="muted">Gruppe ${this._esc(p.group || "–")} · ${p.node_count} Stützstellen · ${Math.round((p.body_size || 0) / 1024)} kB</span>
+          <strong>Vor dem Senden lesen</strong>
+          <span class="muted">${this._esc(p.group || "–")} · ${p.node_count} Stützstellen · ${Math.round((p.body_size || 0) / 1024)} kB</span>
         </div>
-        ${warn}
+        <div class="plan-warn">${warnings.map((w) => this._esc(w)).join("<br>")}</div>
         ${list}
-        <p class="muted" style="margin:0 0 12px">Wird dauerhaft in die Leuchte geschrieben (Flash-Schreibvorgang).</p>
         <div class="plan-btns">
           <button class="btn" data-action="plan-cancel">Abbrechen</button>
-          <button class="btn primary" data-action="plan-confirm" ${blocked || this._saving ? "disabled" : ""}>
-            ${this._saving ? "Speichert…" : "Jetzt speichern"}
+          <button class="btn primary" data-action="plan-confirm" ${this._saving ? "disabled" : ""}>
+            ${this._saving ? "Speichert…" : "Trotzdem senden"}
           </button>
         </div>
       </div>`;
@@ -1712,7 +1703,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       .sp-state.live { color: var(--good); }
       .sp-state.live i { width: 8px; height: 8px; border-radius: 50%; background: var(--good); display: inline-block; }
       .sp-pal { font-size: 12.5px; color: var(--muted); display: inline-flex; align-items: center; gap: 7px; }
-      .channels { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; align-items: end; }
+      .channels { display: grid; grid-template-columns: repeat(var(--chan-count, 7), 1fr); gap: 8px; align-items: end; }
       .ch { display: flex; flex-direction: column; align-items: center; gap: 5px; }
       .ch-v { font-size: 12.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
       .ch-bar { width: 100%; height: 76px; border-radius: 6px; background: var(--card2); border: 1px solid var(--border);

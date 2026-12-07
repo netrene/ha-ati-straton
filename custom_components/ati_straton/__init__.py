@@ -7,6 +7,7 @@ from datetime import timedelta
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import ATIStratonApiClient
@@ -16,8 +17,9 @@ from .const import (
     DEFAULT_SCAN_INTERVAL_SECONDS,
     DEFAULT_WRITE_ENABLED,
     DOMAIN,
+    MIN_FIRMWARE_RELEASE,
 )
-from .coordinator import ATIStratonCoordinator
+from .coordinator import ATIStratonCoordinator, firmware_too_old
 from .panel import async_setup_panel, async_unload_panel_if_unused
 
 PLATFORMS: list[Platform] = [
@@ -39,12 +41,36 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     coordinator.update_interval = timedelta(seconds=scan_interval)
     await coordinator.async_config_entry_first_refresh()
+    _check_firmware(hass, entry, coordinator)
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     await async_setup_panel(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
+
+
+def _check_firmware(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: ATIStratonCoordinator
+) -> None:
+    """Raise a repair issue when the lamp runs a firmware older than supported."""
+    release = coordinator.data.version.get("release")
+    issue_id = f"firmware_too_old_{entry.entry_id}"
+    if firmware_too_old(release, MIN_FIRMWARE_RELEASE):
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="firmware_too_old",
+            translation_placeholders={
+                "release": str(release),
+                "minimum": MIN_FIRMWARE_RELEASE,
+            },
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:

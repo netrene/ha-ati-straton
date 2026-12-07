@@ -27,3 +27,9 @@ CONF_AUTO_SAVE = "auto_save"
 DEFAULT_WRITE_ENABLED = False
 DEFAULT_SCAN_INTERVAL_SECONDS = 30
 DEFAULT_AUTO_SAVE = True
+
+# Oldest firmware release the integration supports. The overall intensity
+# arrived with it. Compared against `release` from GET /api/version
+# ("2024.4-beta"), never against `number` ("3.0.4") — two separate numbering
+# schemes. Only 2024.4-beta has actually been tested.
+MIN_FIRMWARE_RELEASE = "2024.2-beta"

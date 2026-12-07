@@ -103,5 +103,11 @@
         "name": "Naechster Wechsel"
       }
     }
+  },
+  "issues": {
+    "firmware_too_old": {
+      "title": "Firmware der Leuchte zu alt",
+      "description": "Die Leuchte meldet den Firmware-Stand {release}. Diese Integration braucht mindestens {minimum} (damit kam die Gesamtintensität). Bitte die Leuchte über die ATI-Weboberfläche aktualisieren; bis dahin können einzelne Funktionen falsch arbeiten."
+    }
   }
 }

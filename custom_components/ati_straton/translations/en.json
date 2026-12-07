@@ -103,5 +103,11 @@
         "name": "Next change"
       }
     }
+  },
+  "issues": {
+    "firmware_too_old": {
+      "title": "Lamp firmware too old",
+      "description": "The lamp reports firmware release {release}. This integration needs at least {minimum} (the overall intensity was added in that release). Update the lamp in the ATI web interface; until then some functions may behave incorrectly."
+    }
   }
 }
