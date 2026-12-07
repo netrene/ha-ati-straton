@@ -136,6 +136,13 @@ class ATIStratonProgramPanel extends HTMLElement {
     // as anything else changes the curve, so the reference cannot go stale.
     this._intBase = null;
     this._hidden = new Set(); // groups excluded from the scaling
+    // Fixed workspace (curve stays, tools beside it)
+    this._wtab = "punkt"; // Punkt · Vorlagen · Anpassen · Effekte · Mehr
+    this._zoom = "light"; // "light" = light phase, "day" = 24 h
+    this._playing = false; // "Abspielen": cursor on screen only
+    this._playTimer = null;
+    this._playSpeed = 60; // seconds for a whole day
+    this._copyTargets = new Set();
   }
 
   /** Peak over the included groups — the position of the intensity slider. */
@@ -246,6 +253,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     if (this._timer) clearInterval(this._timer);
     this._timer = null;
     if (this._keyHandler) window.removeEventListener("keydown", this._keyHandler);
+    this._stopPlay();
     this._stopPreview(); // never leave the lamp previewing when the panel closes
   }
 
@@ -479,9 +487,8 @@ class ATIStratonProgramPanel extends HTMLElement {
     const slider = event.target.closest('[data-action="preview-time"]');
     if (slider) {
       const seconds = Number(slider.value) || 0;
-      const label = this.shadowRoot.querySelector(".pv-txt b");
-      if (label) label.textContent = this._secToHHMM(seconds); // no re-render while dragging
-      this._setPreviewTime(seconds);
+      this._setPreviewTime(seconds); // sends only when Live is on
+      this._updateCursor(); // no re-render while dragging
     }
   }
 
@@ -505,6 +512,8 @@ class ATIStratonProgramPanel extends HTMLElement {
   }
 
   _onChange(event) {
+    const typed = event.target.closest('input[name="ptime"], input[name="pval"]');
+    if (typed) { this._typed(typed.name, typed.value); return; }
     const grid = event.target.closest('select[name="grid"]');
     if (grid) {
       this._grid = grid.value;
@@ -557,6 +566,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     } else if (a === "reload") {
       this._loaded = false; this._load();
     } else if (a === "view") {
+      if (btn.dataset.view !== "program") this._stopPlay();
       this._view = btn.dataset.view; this._render();
     } else if (a === "tab") {
       this._timelineId = btn.dataset.id;
@@ -566,7 +576,30 @@ class ATIStratonProgramPanel extends HTMLElement {
       const i = Number(btn.dataset.i);
       if (this._multi) this._toggleSelected(i);
       else this._select(i);
+      if (!this._multi) this._wtab = "punkt";
+      // While playing or live, a tapped point moves the time to itself.
+      const n = this._editNodes()[i];
+      if (n && (this._playing || this._preview)) {
+        this._previewTime = Number(n.time) || 0;
+        if (this._preview) this._setPreviewTime(this._previewTime);
+      }
       this._render();
+    } else if (a === "wtab") {
+      this._wtab = btn.dataset.w; this._render();
+    } else if (a === "zoom") {
+      this._zoom = btn.dataset.z; this._render();
+    } else if (a === "play") {
+      this._togglePlay();
+    } else if (a === "speed") {
+      this._playSpeed = Number(btn.dataset.s) || 60; this._render();
+    } else if (a === "copy-target") {
+      const t = btn.dataset.tid;
+      if (this._copyTargets.has(t)) this._copyTargets.delete(t); else this._copyTargets.add(t);
+      this._render();
+    } else if (a === "copy-apply") {
+      this._copyToGroups();
+    } else if (a === "addpoint-before") {
+      this._addPoint(true);
     } else if (a === "adj") {
       this._adjust(btn.dataset.field, Number(btn.dataset.d));
     } else if (a === "addpoint") {
@@ -724,29 +757,6 @@ class ATIStratonProgramPanel extends HTMLElement {
       .catch(() => {});
   }
 
-  _previewBar() {
-    if (!this._edit || !this._can("live_preview")) return "";
-    const on = this._preview;
-    const t = this._previewTime == null ? this._nowSeconds() : this._previewTime;
-    return `
-      <div class="pv ${on ? "on" : ""}">
-        <button class="btn ${on ? "primary" : ""}" data-action="preview-toggle">
-          ${on ? "Vorschau beenden" : "Vorschau starten"}
-        </button>
-        <span class="pv-txt">${
-          on
-            ? `Die Leuchte folgt dem Regler — <b>${this._esc(this._secToHHMM(t))}</b>`
-            : "Zeigt die Kurve live an der Leuchte, ohne sie zu speichern."
-        }</span>
-        ${
-          on
-            ? `<input class="pv-slider" type="range" min="0" max="86340" step="300"
-                 value="${t}" data-action="preview-time" aria-label="Vorschauzeit">`
-            : ""
-        }
-      </div>`;
-  }
-
   /**
    * Scale drawing of one lamp (§13) — sections in their group's colour, an LED
    * dot grid, the section number on a dark disc, and a cable stub at section 1.
@@ -868,6 +878,8 @@ class ATIStratonProgramPanel extends HTMLElement {
     const nodes = this._editNodes();
     const n = this._selNode();
     if (!n) return;
+    if (field === "time" && (n.type === "first" || n.type === "last")) return;
+    this._snapshot();
     if (field === "time") {
       if (n.type === "first" || n.type === "last") return; // endpoints fixed
       const prev = nodes[this._sel - 1], next = nodes[this._sel + 1];
@@ -887,14 +899,24 @@ class ATIStratonProgramPanel extends HTMLElement {
     this._pushPreview(); // live preview follows the edit, if it is running
     this._render();
   }
-  _addPoint() {
+  /** Insert halfway to the neighbour — after the selected point, or before it. */
+  _addPoint(before = false) {
     const nodes = this._editNodes();
     if (!nodes.length) return;
-    this._snapshot();
     let i = this._sel;
     if (i < 0) i = 0;
+    if (before) {
+      if (i === 0) return;
+      i -= 1; // "before i" = "after i-1"
+    }
+    if (i >= nodes.length - 1) return;
     const cur = nodes[i];
-    const next = nodes[i + 1] || cur;
+    const next = nodes[i + 1];
+    if ((Number(next.time) || 0) - (Number(cur.time) || 0) < 120) {
+      this._error = "Zu wenig Platz für einen weiteren Punkt (mindestens 1 min Abstand).";
+      this._render(); return;
+    }
+    this._snapshot();
     const t = Math.round(((Number(cur.time) || 0) + (Number(next.time) || 86400)) / 2);
     const v = Math.round((((Number(cur.value) || 0) + (Number(next.value) || 0)) / 2) * 10) / 10;
     const node = JSON.parse(JSON.stringify(cur));
@@ -903,7 +925,9 @@ class ATIStratonProgramPanel extends HTMLElement {
     node.time_label = this._secToHHMM(node.time);
     node.value = v;
     nodes.splice(i + 1, 0, node);
-    this._sel = i + 1;
+    this._finalize(nodes);
+    this._select(i + 1);
+    this._wtab = "punkt";
     this._dirty = true;
     this._render();
   }
@@ -1065,50 +1089,203 @@ class ATIStratonProgramPanel extends HTMLElement {
     if (!timeline) return `<div class="notice">Kein Programm.</div>`;
     this._ensureEdit(timeline);
     const tabs = program.timelines.map((t) =>
-      `<button class="tab ${String(t.id) === String(timeline.id) ? "active" : ""}" data-action="tab" data-id="${this._esc(String(t.id))}">${this._esc(t.name || t.id)}</button>`).join("");
+      `<button class="tab ${String(t.id) === String(timeline.id) ? "active" : ""}" data-action="tab" data-id="${this._esc(String(t.id))}">
+        <span class="gdot" style="background:${this._esc(t.linecolor || "var(--muted)")}"></span>${this._esc(t.name || t.id)}</button>`).join("");
     const nodes = this._editNodes();
-    const sel = this._selNode();
-    const gridOpts = Object.keys(GRIDS)
-      .map((k) => `<option value="${k}" ${k === this._grid ? "selected" : ""}>${this._esc(GRIDS[k].label)}</option>`)
-      .join("");
+    const view = this._viewWindow(nodes);
+    const lit = this._litRange(nodes);
+    const running = this._playing || this._preview;
+    const zoomBtn = (z, label) => `<button class="seg ${this._zoom === z ? "on" : ""}" data-action="zoom" data-z="${z}">${label}</button>`;
+    const wt = (id, label) => `<button class="wtab ${this._wtab === id ? "on" : ""}" data-action="wtab" data-w="${id}">${label}</button>`;
     return `
-      <div class="tabs">${tabs}</div>
-      <section class="card pad">
-        <div class="row-top"><span class="row-name">Gesamt-Intensität</span>
-          <span class="row-val">${this._fmt(this._peakAll())} %</span></div>
-        <input class="fslider" type="range" min="0" max="100" step="1"
-          value="${Math.round(this._peakAll())}" data-action="factor" aria-label="Gesamt-Intensität">
-        <div class="gsel-groups">
-          ${(program.timelines || []).map((t) => {
-            const id = String(t.id);
-            const on = !this._hidden.has(id);
-            return `<button class="gchip ${on ? "on" : ""}" data-action="toggle-group" data-tid="${this._esc(id)}"
-              title="${on ? "Wird mitskaliert" : "Bleibt unverändert"}">
-              <span class="gdot" style="background:${this._esc(t.linecolor || "var(--muted)")}"></span>${this._esc(t.name || id)}</button>`;
-          }).join("")}
-        </div>
-        <p class="hint">Der Regler steht auf dem <b>höchsten Wert</b> der angehakten Gruppen und
-          skaliert sie gemeinsam — die Verhältnisse zwischen den Gruppen bleiben erhalten.
-          Nicht-destruktiv: zurückziehen stellt die Ausgangswerte wieder her, auch aus 0 %.</p>
-      </section>
-      <section class="card">
-        <div class="curve-head"><span class="label" style="margin:0">Kurve · ${this._esc(timeline.name || "Gruppe")}</span>
-          <span class="curve-tools">
-            <label class="gsel">Raster
-              <select name="grid" aria-label="Raster">${gridOpts}</select></label>
-            <button class="btn" data-action="undo" ${this._history.length ? "" : "disabled"} title="Rückgängig">↶</button>
-            <span class="chip ${timeline.active !== false ? "ok" : "off"}">${timeline.active !== false ? "Aktiv" : "Inaktiv"}</span>
-          </span></div>
-        ${this._previewBar()}
-        <div class="curve">${this._curve(timeline, nodes)}${this._arrowPad()}</div>
-        ${this._selectionBar()}
-        ${this._pointEditor(sel)}
-      </section>
-      ${this._tools(program)}
-      <section class="card pad">
-        <p class="label" style="margin-top:0">Spektrum</p>
-        ${this._spectrumPanel()}
-      </section>`;
+      <div class="ws">
+        <section class="card ws-curve">
+          <div class="ws-head">
+            <div class="tabs">${tabs}</div>
+            <span class="maxpill">Max <b>${this._fmt(this._peakAll())} %</b></span>
+          </div>
+          <div class="ws-zoom">
+            <div class="segs">${zoomBtn("light", "Lichtphase")}${zoomBtn("day", "24 h")}</div>
+            <span class="muted">${this._esc(this._secToHHMM(view.start))}–${this._esc(this._secToHHMM(view.end))}</span>
+          </div>
+          <div class="curve">
+            ${this._curve(timeline, nodes, view)}
+            <div class="hud">${this._spectrumPanel()}</div>
+            ${this._arrowPad()}
+          </div>
+          ${running ? this._timeBar() : ""}
+          <div class="ws-bar">
+            <button class="btn" data-action="undo" ${this._history.length ? "" : "disabled"}>↶ Rückgängig</button>
+            <button class="btn ${this._playing ? "primary" : ""}" data-action="play">${this._playing ? "⏸ Anhalten" : "▶ Abspielen"}</button>
+            ${this._can("live_preview") ? `<button class="btn ${this._preview ? "primary" : ""}" data-action="preview-toggle"
+              title="Die Leuchte folgt den Änderungen, ohne zu speichern">◉ Live</button>` : ""}
+            <button class="btn" data-action="addpoint">+ Punkt</button>
+            <span class="spacer"></span>
+            <span class="muted">${lit ? `Licht ${this._secToHHMM(lit.start)}–${this._secToHHMM(lit.end)} · ${this._fmtHours(lit.end - lit.start)}` : "kein Licht"}</span>
+          </div>
+        </section>
+        <section class="card ws-tools">
+          <div class="wtabs">${wt("punkt", "Punkt")}${wt("vorlagen", "Vorlagen")}${wt("anpassen", "Anpassen")}${wt("effekte", "Effekte")}${wt("mehr", "Mehr")}</div>
+          <div class="ws-body">${this._workTab(program, timeline)}</div>
+        </section>
+      </div>`;
+  }
+
+  _workTab(program, timeline) {
+    const colors = program.colors || [];
+    if (this._tplPal === null) {
+      const own = colors.find((c) => c.disabled === false);
+      this._tplPal = ((own || colors[0] || {}).name) || null;
+    }
+    if (this._wtab === "vorlagen") {
+      return `<p class="label" style="margin:0 0 8px">Formen</p>${this._toolVorlagen(colors)}
+        ${this._can("presettings") ? `<p class="label" style="margin:16px 0 8px">Programmvorlagen der Leuchte</p>${this._toolProgramme(program)}` : ""}`;
+    }
+    if (this._wtab === "anpassen") {
+      return `<p class="label" style="margin:0 0 8px">Max</p>${this._maxBlock(program)}
+        <p class="label" style="margin:16px 0 8px">Zeit verschieben</p>${this._toolZeit()}
+        <p class="label" style="margin:16px 0 8px">Ränder</p>${this._toolRaender()}`;
+    }
+    if (this._wtab === "effekte") return `<p class="label" style="margin:0 0 8px">Wolken</p>${this._toolWolken()}`;
+    if (this._wtab === "mehr") return this._moreTab(program, timeline);
+    // Punkt
+    const gridOpts = Object.keys(GRIDS)
+      .map((k) => `<option value="${k}" ${k === this._grid ? "selected" : ""}>${this._esc(GRIDS[k].label)}</option>`).join("");
+    return `${this._pointEditor(this._selNode())}
+      <div class="kv"><span class="sl">Raster</span><select name="grid" aria-label="Raster">${gridOpts}</select></div>
+      ${this._selectionBar()}`;
+  }
+
+  /** Max = target peak of the included groups (see _setIntensity). */
+  _maxBlock(program) {
+    return `
+      <div class="row-top"><span class="row-name">Höchster Wert</span>
+        <span class="row-val">${this._fmt(this._peakAll())} %</span></div>
+      <input class="fslider" type="range" min="0" max="100" step="1"
+        value="${Math.round(this._peakAll())}" data-action="factor" aria-label="Max">
+      <p class="muted" style="margin:6px 0">Wirkt auf</p>
+      <div class="gsel-groups">
+        ${(program.timelines || []).map((t) => {
+          const id = String(t.id);
+          const on = !this._hidden.has(id);
+          return `<button class="gchip ${on ? "on" : ""}" data-action="toggle-group" data-tid="${this._esc(id)}">
+            <span class="gdot" style="background:${this._esc(t.linecolor || "var(--muted)")}"></span>${this._esc(t.name || id)}</button>`;
+        }).join("")}
+      </div>
+      <p class="hint">Skaliert die gewählten Gruppen gemeinsam; die Verhältnisse zwischen ihnen bleiben.
+        Zurückziehen stellt die Ausgangswerte wieder her, auch aus 0 %.</p>`;
+  }
+
+  _moreTab(program, timeline) {
+    const speed = (sec, label) => `<button class="seg ${this._playSpeed === sec ? "on" : ""}" data-action="speed" data-s="${sec}">${label}</button>`;
+    const others = (program.timelines || []).filter((t) => String(t.id) !== String(timeline.id));
+    const targets = others.map((t) => {
+      const on = this._copyTargets.has(String(t.id));
+      return `<button class="gchip ${on ? "on" : ""}" data-action="copy-target" data-tid="${this._esc(String(t.id))}">
+        <span class="gdot" style="background:${this._esc(t.linecolor || "var(--muted)")}"></span>${this._esc(t.name || t.id)}</button>`;
+    }).join("");
+    return `
+      <p class="label" style="margin:0 0 8px">Abspieltempo</p>
+      <p class="muted" style="margin:0 0 8px">Ein ganzer Tag dauert beim Abspielen …</p>
+      <div class="segs">${speed(10, "10 s")}${speed(60, "1 min")}${speed(240, "4 min")}</div>
+      ${others.length ? `
+        <p class="label" style="margin:16px 0 8px">Auf andere Gruppen übertragen</p>
+        <p class="muted" style="margin:0 0 8px">Kopiert die Kurve von „${this._esc(timeline.name || "")}“ in die gewählten Gruppen.</p>
+        <div class="gsel-groups">${targets}</div>
+        <button class="btn full" data-action="copy-apply" ${this._copyTargets.size ? "" : "disabled"}>Übertragen</button>` : ""}`;
+  }
+
+  /** Copy the shown group's curve into the chosen groups (one undo step). */
+  _copyToGroups() {
+    if (!this._edit || !this._copyTargets.size) return;
+    const src = this._editNodes();
+    const tids = [...this._copyTargets].filter((t) => this._edit.groups[t]);
+    if (!tids.length) return;
+    this._snapshotGroups(tids);
+    for (const t of tids) this._edit.groups[t] = JSON.parse(JSON.stringify(src));
+    this._copyTargets = new Set();
+    this._dirty = true;
+    this._render();
+  }
+
+  /** Time slider under the curve while playing or live. */
+  _timeBar() {
+    const t = this._cursor();
+    return `<div class="timebar">
+      <span class="tb-t">${this._esc(this._secToHHMM(t))}</span>
+      <input class="pv-slider" type="range" min="0" max="86340" step="60" value="${t}" data-action="preview-time" aria-label="Zeitpunkt">
+      <span class="muted">${this._preview ? "Leuchte folgt" : "nur Anzeige"}</span>
+    </div>`;
+  }
+
+  /** Where the time cursor stands: playing / live time, else now. */
+  _cursor() {
+    if (this._playing || this._preview) {
+      return this._previewTime == null ? this._nowSeconds() : this._previewTime;
+    }
+    return this._nowSeconds();
+  }
+
+  /** From the last dark point before the light to the first after it. */
+  _litRange(nodes) {
+    let first = -1, last = -1;
+    nodes.forEach((n, i) => { if ((Number(n.value) || 0) > 0) { if (first < 0) first = i; last = i; } });
+    if (first < 0) return null;
+    const start = Number((nodes[first - 1] || nodes[first]).time) || 0;
+    const end = Number((nodes[last + 1] || nodes[last]).time) || 86400;
+    return { start, end };
+  }
+
+  _viewWindow(nodes) {
+    const lit = this._zoom === "light" ? this._litRange(nodes) : null;
+    if (!lit) return { start: 0, end: 86400 };
+    const pad = 1800;
+    return { start: Math.max(0, lit.start - pad), end: Math.min(86400, lit.end + pad) };
+  }
+
+  _fmtHours(sec) {
+    const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+    return m ? `${h} h ${m} min` : `${h} h`;
+  }
+
+  // ---- Abspielen: moves only the cursor on screen; Live sends it on ----
+  _togglePlay() {
+    if (this._playing) { this._stopPlay(); this._render(); return; }
+    this._playing = true;
+    if (this._previewTime == null) this._previewTime = this._nowSeconds();
+    let last = performance.now(), sent = 0;
+    this._playTimer = setInterval(() => {
+      const now = performance.now();
+      const dt = (now - last) / 1000; last = now;
+      const view = this._viewWindow(this._editNodes());
+      let t = (this._previewTime || 0) + (86400 * dt) / (this._playSpeed || 60);
+      if (t >= view.end || t < view.start) t = view.start;
+      this._previewTime = Math.round(t);
+      // Live: the lamp gets the time, but at most every half second.
+      if (this._preview && now - sent > 500) { sent = now; this._setPreviewTime(this._previewTime); }
+      this._updateCursor();
+    }, 100);
+    this._render();
+  }
+  _stopPlay() {
+    this._playing = false;
+    if (this._playTimer) clearInterval(this._playTimer);
+    this._playTimer = null;
+  }
+  /** Move cursor, slider and HUD without re-rendering the whole page. */
+  _updateCursor() {
+    const r = this.shadowRoot, m = this._xmap;
+    if (!m) return;
+    const t = this._cursor();
+    const x = m.pl + ((Math.max(m.start, Math.min(m.end, t)) - m.start) / (m.end - m.start)) * m.iw;
+    const line = r.querySelector(".now");
+    if (line) {
+      line.setAttribute("x1", x); line.setAttribute("x2", x);
+      line.style.display = t >= m.start && t <= m.end ? "" : "none";
+    }
+    const tb = r.querySelector(".tb-t"); if (tb) tb.textContent = this._secToHHMM(t);
+    const sl = r.querySelector('.timebar [data-action="preview-time"]'); if (sl && document.activeElement !== this) sl.value = t;
+    const hud = r.querySelector(".hud"); if (hud && !this._selNode()) hud.innerHTML = this._spectrumPanel();
   }
 
   /** Footer of the selection mode (§7) — multi-select must not depend on a mouse. */
@@ -1158,55 +1335,92 @@ class ATIStratonProgramPanel extends HTMLElement {
 
   _pointEditor(sel) {
     if (!sel) {
-      return `<div class="pt-empty"><span class="muted">Punkt in der Kurve antippen zum Bearbeiten.</span>
-        <button class="btn" data-action="addpoint">+ Punkt</button></div>`;
+      return `<p class="muted" style="margin:0 0 12px">Punkt in der Kurve antippen. Werte lassen sich schieben oder eintippen.</p>`;
     }
     const isEnd = sel.type === "first" || sel.type === "last";
-    const stepper = (field, label, value, unit) => `
-      <div class="stepper-row"><span class="sl">${label}</span>
-        <button class="sbtn" data-action="adj" data-field="${field}" data-d="-1" ${field === "time" && isEnd ? "disabled" : ""}>−</button>
-        <span class="sval">${value}${unit ? " " + unit : ""}</span>
-        <button class="sbtn" data-action="adj" data-field="${field}" data-d="1" ${field === "time" && isEnd ? "disabled" : ""}>+</button></div>`;
     const palColor = (sel.color && sel.color.bgColor) || "var(--acc)";
     const curId = sel.color && sel.color.id;
     const colors = this._allColors();
     const options = colors.length
       ? colors.map((c) => `<option value="${this._esc(String(c.id))}" ${String(c.id) === String(curId) ? "selected" : ""}>${this._esc(c.name)}${c.disabled === false ? " · eigen" : ""}</option>`).join("")
       : `<option selected>${this._esc((sel.color && sel.color.name) || "–")}</option>`;
+    const field = (name, label, value, kind, locked) => `
+      <div class="stepper-row"><span class="sl">${label}</span>
+        <button class="sbtn" data-action="adj" data-field="${kind}" data-d="-1" ${locked ? "disabled" : ""}>−</button>
+        <input class="num" name="${name}" value="${this._esc(value)}" ${locked ? "disabled" : ""}
+          inputmode="${kind === "time" ? "text" : "decimal"}" aria-label="${label}">
+        <button class="sbtn" data-action="adj" data-field="${kind}" data-d="1" ${locked ? "disabled" : ""}>+</button></div>`;
     return `
       <div class="pt-edit">
-        <div class="pt-steppers">
-          ${stepper("time", "Zeit", this._esc(sel.time_label || this._secToHHMM(sel.time)), "")}
-          ${stepper("value", "%", this._fmt(sel.value), "")}
-        </div>
-        <div class="pt-actions">
-          <button class="btn" data-action="addpoint">+ Punkt</button>
-          <button class="btn danger" data-action="delpoint" ${isEnd ? "disabled" : ""} title="Punkt löschen">🗑</button>
-        </div>
+        <p class="label" style="margin:0 0 8px">Punkt ${this._sel + 1}${isEnd ? " · Tagesrand, Zeit fest" : ""}</p>
+        ${field("ptime", "Zeit", this._secToHHMM(sel.time), "time", isEnd)}
+        ${field("pval", "%", this._fmt(sel.value), "value", false)}
         <div class="pt-pal">
           <span class="pt-pal-l">Palette</span>
           <span class="dot" style="background:${this._esc(palColor)}"></span>
           <select name="palette" aria-label="Palette" ${colors.length ? "" : "disabled"}>${options}</select>
         </div>
+        <div class="btn-row">
+          <button class="btn" data-action="addpoint-before" ${sel.type === "first" ? "disabled" : ""}>+ davor</button>
+          <button class="btn" data-action="addpoint" ${sel.type === "last" ? "disabled" : ""}>+ danach</button>
+          <button class="btn danger" data-action="delpoint" ${isEnd ? "disabled" : ""}>🗑 Löschen</button>
+        </div>
       </div>`;
   }
 
-  _curve(timeline, nodes) {
-    const W = 920, H = 300, pl = 44, pt = 18, pr = 16, pb = 30;
+  /** Typed values: "HH:MM" for time, number for %. Out-of-range is refused. */
+  _typed(field, raw) {
+    const nodes = this._editNodes();
+    const n = this._selNode();
+    if (!n) return;
+    if (field === "ptime") {
+      if (n.type === "first" || n.type === "last") return;
+      const m = String(raw).trim().match(/^(\d{1,2})(?::|\.|h)?(\d{2})?$/);
+      if (!m) { this._error = "Zeit bitte als HH:MM eingeben."; this._render(); return; }
+      const t = Number(m[1]) * 3600 + Number(m[2] || 0) * 60;
+      const prev = nodes[this._sel - 1], next = nodes[this._sel + 1];
+      const min = prev ? (Number(prev.time) || 0) + 60 : 0;
+      const max = next ? (Number(next.time) || 86400) - 60 : 86400;
+      if (t < min || t > max) {
+        this._error = `Zeit muss zwischen ${this._secToHHMM(min)} und ${this._secToHHMM(max)} liegen.`;
+        this._render(); return;
+      }
+      this._snapshot();
+      n.time = t; n.time_label = this._secToHHMM(t);
+    } else {
+      const v = Number(String(raw).replace(",", ".").replace("%", "").trim());
+      if (!Number.isFinite(v) || v < 0 || v > 100) { this._error = "Wert bitte zwischen 0 und 100 %."; this._render(); return; }
+      this._snapshot();
+      n.value = Math.round(v * 10) / 10;
+    }
+    this._error = "";
+    this._dirty = true;
+    this._pushPreview();
+    this._render();
+  }
+
+  _curve(timeline, nodes, view) {
+    const W = 920, H = 320, pl = 44, pt = 18, pr = 16, pb = 30;
     const iw = W - pl - pr, ih = H - pt - pb;
+    const v0 = view ? view.start : 0, v1 = view ? view.end : 86400;
+    this._xmap = { pl, iw, start: v0, end: v1 };
     const line = timeline.linecolor || "var(--acc)";
-    const X = (s) => pl + (Math.max(0, Math.min(86400, Number(s) || 0)) / 86400) * iw;
+    const X = (s) => pl + (((Number(s) || 0) - v0) / (v1 - v0)) * iw;
     const Y = (v) => pt + (1 - Math.max(0, Math.min(100, Number(v) || 0)) / 100) * ih;
     const pts = nodes.map((n) => ({ x: X(n.time), y: Y(n.value), n }));
     const path = pts.map((p, i) => `${i ? "L" : "M"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
     const area = pts.length ? `${path} L ${pts[pts.length - 1].x.toFixed(1)} ${pt + ih} L ${pts[0].x.toFixed(1)} ${pt + ih} Z` : "";
-    const nowX = X(this._nowSeconds());
+    const cur = this._cursor();
+    const nowX = X(Math.max(v0, Math.min(v1, cur)));
+    const nowVisible = cur >= v0 && cur <= v1;
     const grid = [0, 25, 50, 75, 100].map((t) => { const y = Y(t); return `<line class="grid" x1="${pl}" y1="${y}" x2="${W - pr}" y2="${y}"/><text class="axis" x="8" y="${y + 4}">${t}</text>`; }).join("");
-    const xax = [0, 6, 12, 18, 24].map((h) => { const x = pl + (h / 24) * iw; return `<text class="axis" text-anchor="middle" x="${x}" y="${H - 10}">${String(h).padStart(2, "0")}</text>`; }).join("");
-    // Selected points get a ring, the anchor a second one further out: size
-    // alone does not read with eight points, and one must see what single
-    // actions refer to (§7).
+    const spanH = (v1 - v0) / 3600;
+    const stepH = spanH > 16 ? 3 : spanH > 8 ? 2 : 1;
+    const ticks = [];
+    for (let h = Math.ceil(v0 / 3600 / stepH) * stepH; h * 3600 <= v1; h += stepH) ticks.push(h);
+    const xax = ticks.map((h) => `<text class="axis" text-anchor="middle" x="${X(h * 3600)}" y="${H - 10}">${String(h).padStart(2, "0")}</text>`).join("");
     const dots = pts.map((p, i) => {
+      if (p.x < pl - 1 || p.x > W - pr + 1) return "";
       const c = (p.n.color && p.n.color.bgColor) || line;
       const picked = this._selection.has(i);
       const anchor = i === this._sel;
@@ -1217,10 +1431,13 @@ class ATIStratonProgramPanel extends HTMLElement {
     }).join("");
     return `
       <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Tageskurve">
+        <defs><clipPath id="plot"><rect x="${pl}" y="0" width="${iw}" height="${H}"/></clipPath></defs>
         ${grid}${xax}
-        ${area ? `<path class="area" style="fill:${this._esc(line)}" d="${area}"/>` : ""}
-        ${path ? `<path class="cline" style="stroke:${this._esc(line)}" d="${path}"/>` : ""}
-        <line class="now" x1="${nowX}" y1="${pt}" x2="${nowX}" y2="${pt + ih}"/>
+        <g clip-path="url(#plot)">
+          ${area ? `<path class="area" style="fill:${this._esc(line)}" d="${area}"/>` : ""}
+          ${path ? `<path class="cline" style="stroke:${this._esc(line)}" d="${path}"/>` : ""}
+        </g>
+        <line class="now" x1="${nowX}" y1="${pt}" x2="${nowX}" y2="${pt + ih}" style="${nowVisible ? "" : "display:none"}"/>
         ${dots}
       </svg>`;
   }
@@ -1236,11 +1453,7 @@ class ATIStratonProgramPanel extends HTMLElement {
   _spectrumPanel() {
     const nodes = this._editNodes();
     const sel = this._selNode();
-    const at = sel
-      ? Number(sel.time) || 0
-      : this._preview && this._previewTime != null
-      ? this._previewTime
-      : this._nowSeconds();
+    const at = sel ? Number(sel.time) || 0 : this._cursor();
     const level = sel ? Number(sel.value) || 0 : this._interpValue(nodes, at);
     const color = sel ? sel.color : this._colorAt(nodes, at);
     if (!color) return `<div class="muted">Kein Spektrum.</div>`;
@@ -1259,7 +1472,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     }).join("");
     const head = sel
       ? `<span class="sp-state">PUNKT · ${this._esc(this._secToHHMM(at))}</span>`
-      : `<span class="sp-state live"><i></i>LIVE · ${this._esc(this._secToHHMM(at))}</span>`;
+      : `<span class="sp-state live"><i></i>JETZT · ${this._esc(this._secToHHMM(at))}</span>`;
     return `
       <div class="sp-head">${head}
         <span class="sp-pal"><span class="dot" style="background:${this._esc(color.bgColor || "var(--acc)")}"></span>
@@ -1268,24 +1481,6 @@ class ATIStratonProgramPanel extends HTMLElement {
   }
 
   // ----- tools (templates) -----
-  _tools(program) {
-    const colors = program.colors || [];
-    if (this._tplPal === null) {
-      const own = colors.find((c) => c.disabled === false);
-      this._tplPal = ((own || colors[0] || {}).name) || null;
-    }
-    const ttab = (id, label) => `<button class="ttab ${this._tool === id ? "on" : ""}" data-action="tool" data-tool="${id}">${label}</button>`;
-    const tabs = `<div class="tooltabs">${this._can("presettings") ? ttab("programme", "Programme") : ""}${ttab("vorlagen", "Formen")}${ttab("wolken", "Wolken")}${ttab("raender", "Ränder")}${ttab("zeit", "Zeit")}</div>`;
-    const body =
-      this._tool === "programme" ? this._toolProgramme(program)
-      : this._tool === "vorlagen" ? this._toolVorlagen(colors)
-      : this._tool === "wolken" ? this._toolWolken()
-      : this._tool === "raender" ? this._toolRaender()
-      : this._tool === "zeit" ? this._toolZeit()
-      : "";
-    return `<section class="card pad"><p class="label" style="margin:0 0 10px">Werkzeuge</p>${tabs}<div class="toolbody">${body}</div></section>`;
-  }
-
   /**
    * The lamp's own program templates. Loading only fills the editor — the lamp
    * computes the curve but stores nothing; saving goes through the normal,
@@ -1737,7 +1932,7 @@ class ATIStratonProgramPanel extends HTMLElement {
         font-family: var(--paper-font-body1_-_font-family, system-ui, sans-serif);
       }
       * { box-sizing: border-box; }
-      .wrap { width: min(1080px, calc(100vw - 24px)); margin: 0 auto; padding: 20px 0 120px; display: flex; flex-direction: column; gap: 14px; }
+      .wrap { width: min(1440px, calc(100vw - 24px)); margin: 0 auto; padding: 20px 0 120px; display: flex; flex-direction: column; gap: 14px; }
       .menu { position: fixed; top: 8px; left: 8px; z-index: 3; width: 44px; height: 44px; display: none; place-items: center; border: 0; background: transparent; color: var(--text); cursor: pointer; }
       .menu-icon, .menu-icon::before, .menu-icon::after { display: block; width: 20px; height: 2px; border-radius: 9px; background: currentColor; position: relative; }
       .menu-icon::before, .menu-icon::after { content: ""; position: absolute; left: 0; } .menu-icon::before { top: -6px; } .menu-icon::after { top: 6px; }
@@ -1886,6 +2081,43 @@ class ATIStratonProgramPanel extends HTMLElement {
       @media (prefers-reduced-motion: reduce) { .tile.blink { animation: none; } }
       /* editor */
       .tabs { display: flex; gap: 6px; overflow-x: auto; }
+      .tab { display: inline-flex; align-items: center; gap: 7px; }
+      /* ---- fixed workspace: curve left, tools right; stacked when narrow ---- */
+      .ws { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); gap: 14px; align-items: start; }
+      @media (max-width: 1000px) { .ws { grid-template-columns: minmax(0, 1fr); } }
+      .ws-curve { position: sticky; top: 8px; }
+      @media (max-width: 1000px) { .ws-curve { position: static; } }
+      .ws-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 12px 14px 4px; }
+      .maxpill { font-size: 12.5px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 5px 11px; white-space: nowrap; }
+      .maxpill b { color: var(--text); font-variant-numeric: tabular-nums; }
+      .ws-zoom { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 14px 0; font-size: 12px; }
+      .segs { display: inline-flex; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
+      .seg { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 650; padding: 6px 12px; cursor: pointer; }
+      .seg.on { background: var(--acc-soft); color: var(--acc); }
+      .hud { position: absolute; top: 14px; right: 18px; width: min(270px, 46%); padding: 8px 10px; border-radius: 12px;
+        border: 1px solid var(--border); background: color-mix(in srgb, var(--card) 86%, transparent); backdrop-filter: blur(4px); }
+      .hud .sp-head { margin-bottom: 6px; } .hud .sp-pal { display: none; }
+      .hud .channels { gap: 4px; } .hud .ch-bar { height: 34px; } .hud .ch-v { font-size: 10.5px; } .hud .ch-n { font-size: 9.5px; }
+      .timebar { display: flex; align-items: center; gap: 10px; padding: 0 14px 8px; font-size: 12px; }
+      .timebar .pv-slider { flex: 1 1 auto; }
+      .tb-t { font-variant-numeric: tabular-nums; font-weight: 700; min-width: 44px; }
+      .ws-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border-top: 1px solid var(--border); font-size: 12.5px; }
+      .ws-bar .spacer { flex: 1 1 auto; }
+      .wtabs { display: flex; border-bottom: 1px solid var(--border); overflow-x: auto; }
+      .wtab { flex: 1 0 auto; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted);
+        font: inherit; font-size: 13px; font-weight: 650; padding: 11px 12px; cursor: pointer; }
+      .wtab.on { color: var(--acc); border-bottom-color: var(--acc); }
+      .ws-body { padding: 14px; }
+      .ws-body .selbar { margin: 12px -14px -14px; }
+      .kv { display: flex; align-items: center; gap: 10px; margin: 12px 0 0; }
+      .kv select { margin-left: 0; }
+      input.num { width: 76px; min-height: 34px; text-align: center; border: 1px solid var(--border); border-radius: 8px;
+        background: var(--card); color: var(--text); font: inherit; font-weight: 650; font-variant-numeric: tabular-nums; }
+      input.num:disabled { opacity: .55; }
+      .ws-body .pt-edit { display: block; padding: 0; border: 0; }
+      .pt-edit .stepper-row { margin-bottom: 8px; }
+      .btn { white-space: nowrap; }
+      .pt-edit .btn-row { margin-top: 10px; }
       .tab { white-space: nowrap; border: 1px solid var(--border); background: var(--card); color: var(--muted); font: inherit; font-weight: 650; font-size: 13px; padding: 8px 15px; border-radius: 999px; cursor: pointer; }
       .tab.active { background: var(--acc-soft); border-color: color-mix(in srgb, var(--acc) 50%, transparent); color: var(--acc); }
       .readonly-note .hint { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
