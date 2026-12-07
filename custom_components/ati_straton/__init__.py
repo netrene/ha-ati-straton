@@ -7,6 +7,7 @@ from datetime import timedelta
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -16,7 +17,9 @@ from .const import (
     CONF_WRITE_ENABLED,
     DEFAULT_SCAN_INTERVAL_SECONDS,
     DEFAULT_WRITE_ENABLED,
+    CONF_LAMP_KIND,
     DOMAIN,
+    LAMP_KIND_PRO_FLEX,
     MIN_FIRMWARE_RELEASE,
 )
 from .coordinator import ATIStratonCoordinator, firmware_too_old
@@ -30,6 +33,10 @@ PLATFORMS: list[Platform] = [
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up ATI Straton from a config entry."""
+    kind = entry.data.get(CONF_LAMP_KIND, LAMP_KIND_PRO_FLEX)
+    if kind != LAMP_KIND_PRO_FLEX:
+        # Other lamp kinds (e.g. Bluetooth-only) need their own backend first.
+        raise ConfigEntryError(f"Lamp kind '{kind}' is not supported yet")
     write_enabled = entry.options.get(CONF_WRITE_ENABLED, DEFAULT_WRITE_ENABLED)
     client = ATIStratonApiClient(
         async_get_clientsession(hass), entry.data, write_enabled=write_enabled

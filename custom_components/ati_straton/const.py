@@ -33,3 +33,8 @@ DEFAULT_AUTO_SAVE = True
 # ("2024.4-beta"), never against `number` ("3.0.4") — two separate numbering
 # schemes. Only 2024.4-beta has actually been tested.
 MIN_FIRMWARE_RELEASE = "2024.2-beta"
+
+# Lamp kind — the switch point between lamp families. Only Pro/Flex (Wi-Fi,
+# HTTP) is implemented; entries without the key are Pro/Flex.
+CONF_LAMP_KIND = "lamp_kind"
+LAMP_KIND_PRO_FLEX = "pro_flex"

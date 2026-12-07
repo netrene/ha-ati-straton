@@ -178,6 +178,14 @@ class ATIStratonData:
                     return str(name) if name not in (None, "") else None
         return None
 
+    def capabilities(self, kind: str) -> Any:
+        """Return what this lamp group can do (see capabilities.py)."""
+        from .capabilities import capabilities_for
+
+        return capabilities_for(
+            kind, (self.lamp_device_type(s) for s in self.lamp_serials)
+        )
+
     def lamp_section_count(self, serial: Any) -> int:
         """Return how many sections a lamp has.
 

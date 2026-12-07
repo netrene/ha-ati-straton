@@ -15,7 +15,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
 
 from .api import ATIStratonApiError, ATIStratonResponseError, ATIStratonWriteDisabled
-from .const import DOMAIN, PANEL_URL
+from .const import CONF_LAMP_KIND, DOMAIN, LAMP_KIND_PRO_FLEX, PANEL_URL
 from .coordinator import (
     ATIStratonCoordinator,
     current_timeline_value,
@@ -27,7 +27,7 @@ PANEL_COMPONENT_NAME = "ati-straton-program-panel"
 PANEL_ICON = "mdi:chart-bell-curve"
 PANEL_TITLE = "ATI Straton"
 # Bump on every panel.js change to bust the browser cache and re-register.
-PANEL_VERSION = "0.21.0"
+PANEL_VERSION = "0.22.0"
 PANEL_FILE = "frontend/panel.js"
 PANEL_MODULE_URL = f"/ati_straton/panel-{PANEL_VERSION}.js"
 
@@ -744,6 +744,9 @@ def _program_payload(entry_id: str, coordinator: ATIStratonCoordinator) -> dict[
             "danger": data.current.get("isDanger"),
         },
         "write_enabled": coordinator.client.write_enabled,
+        "capabilities": data.capabilities(
+            coordinator.entry.data.get(CONF_LAMP_KIND, LAMP_KIND_PRO_FLEX)
+        ).as_payload(),
         "par": _par_payload(data),
         "lamps": _lamps_payload(data),
         "spots": [_spot_payload(spot) for spot in data.spots],

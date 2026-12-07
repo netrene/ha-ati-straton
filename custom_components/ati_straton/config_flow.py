@@ -21,6 +21,7 @@ from .discovery import async_find_lamps
 from .const import (
     CONF_AUTO_SAVE,
     CONF_HOST,
+    CONF_LAMP_KIND,
     CONF_PASSWORD,
     CONF_SCAN_INTERVAL,
     CONF_USERNAME,
@@ -30,6 +31,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL_SECONDS,
     DEFAULT_WRITE_ENABLED,
     DOMAIN,
+    LAMP_KIND_PRO_FLEX,
 )
 
 
@@ -68,6 +70,7 @@ class ATIStratonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             data = {
+                CONF_LAMP_KIND: LAMP_KIND_PRO_FLEX,
                 CONF_HOST: user_input[CONF_HOST].strip().rstrip("/"),
                 CONF_USERNAME: user_input[CONF_USERNAME].strip(),
                 CONF_PASSWORD: user_input[CONF_PASSWORD],

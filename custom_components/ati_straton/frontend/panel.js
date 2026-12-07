@@ -333,6 +333,15 @@ class ATIStratonProgramPanel extends HTMLElement {
     });
     if (this._history.length > HISTORY_DEPTH) this._history.shift();
   }
+  /**
+   * Feature switch per lamp kind (capabilities.py). Missing data means "yes",
+   * so an older backend keeps every feature.
+   */
+  _can(feature) {
+    const caps = this._program() && this._program().capabilities;
+    return !caps || caps[feature] !== false;
+  }
+
   /** Palette library plus palettes a loaded template brought along. */
   _allColors() {
     const lib = (this._program() && this._program().colors) || [];
@@ -716,7 +725,7 @@ class ATIStratonProgramPanel extends HTMLElement {
   }
 
   _previewBar() {
-    if (!this._edit) return "";
+    if (!this._edit || !this._can("live_preview")) return "";
     const on = this._preview;
     const t = this._previewTime == null ? this._nowSeconds() : this._previewTime;
     return `
@@ -1018,7 +1027,7 @@ class ATIStratonProgramPanel extends HTMLElement {
         l.ip ? this._esc(l.ip) : "",
       ].filter(Boolean).join(" · ");
       const tiles = (l.sections || []).map((s) => {
-        const can = s.spot_id != null;
+        const can = s.spot_id != null && this._can("indicate_sections");
         const blinking = this._blinking === s.external_id;
         return `
         <${can ? "button" : "div"} class="tile${can ? " tile-btn" : ""}${blinking ? " blink" : ""}"
@@ -1043,7 +1052,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       <section class="card pad">
         <div class="lamps-head">
           <p class="label" style="margin:0">Lampen &amp; Sektionen</p>
-          <button class="btn" data-action="backup">Programm sichern</button>
+          ${this._can("backup_file") ? `<button class="btn" data-action="backup">Programm sichern</button>` : ""}
         </div>
         <p class="muted" style="margin:0 0 14px">Sektion antippen — sie leuchtet an der Leuchte kurz auf.</p>
         <div class="lamps">${blocks}</div>
@@ -1266,7 +1275,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       this._tplPal = ((own || colors[0] || {}).name) || null;
     }
     const ttab = (id, label) => `<button class="ttab ${this._tool === id ? "on" : ""}" data-action="tool" data-tool="${id}">${label}</button>`;
-    const tabs = `<div class="tooltabs">${ttab("programme", "Programme")}${ttab("vorlagen", "Formen")}${ttab("wolken", "Wolken")}${ttab("raender", "Ränder")}${ttab("zeit", "Zeit")}</div>`;
+    const tabs = `<div class="tooltabs">${this._can("presettings") ? ttab("programme", "Programme") : ""}${ttab("vorlagen", "Formen")}${ttab("wolken", "Wolken")}${ttab("raender", "Ränder")}${ttab("zeit", "Zeit")}</div>`;
     const body =
       this._tool === "programme" ? this._toolProgramme(program)
       : this._tool === "vorlagen" ? this._toolVorlagen(colors)
