@@ -25,7 +25,7 @@ Copy `custom_components/ati_straton` into your Home Assistant
 
 The config flow asks for:
 
-- Host or URL, for example `192.168.1.50` or `http://192.168.1.50`
+- Host or URL of the lamp, for example `192.168.1.50` or `http://192.168.1.50`
 - Username
 - Password
 
@@ -97,15 +97,6 @@ Potential future actions are intentionally not implemented yet:
 - `POST /api/reset-device`
 - Firmware update endpoints
 
-## Current device notes
-
-The first analysis found:
-
-- Local master: `123456`
-- Linked Straton: `654321` at `192.168.1.51`
-- Device type: `Straton Flex 153`
-- Software: `3.0.4`, `2024.4-beta`
-- Program groups: `Links`, `Mitte`, `rechts`
 
 ## Development
 

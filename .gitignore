@@ -4,3 +4,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+
+# Interne Arbeitsunterlagen bleiben lokal (oeffentliches Repo).
+docs/*
+!docs/logo/
