@@ -433,7 +433,19 @@ async def websocket_presettings_load(
         connection.send_error(msg["id"], "load_failed", str(err))
         return
     if result.get("valid") is False:
-        connection.send_error(msg["id"], "load_failed", "Die Leuchte hat die Vorlage abgelehnt")
+        reason = ""
+        key = result.get("message")
+        if key:
+            try:
+                texts = await coordinator.client.get_translations(_language(hass, None))
+            except ATIStratonApiError:
+                texts = {}
+            reason = texts.get(str(key), str(key))
+        connection.send_error(
+            msg["id"],
+            "load_failed",
+            "Die Leuchte hat die Vorlage abgelehnt" + (f": {reason}" if reason else ""),
+        )
         return
 
     data = coordinator.data
