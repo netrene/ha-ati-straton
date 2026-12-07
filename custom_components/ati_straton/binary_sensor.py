@@ -1,4 +1,4 @@
-"""Binary sensor platform for ATI Straton Flex."""
+"""Binary sensor platform for ATI Straton Pro & Flex."""
 
 from __future__ import annotations
 

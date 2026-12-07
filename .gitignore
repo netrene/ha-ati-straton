@@ -5,6 +5,6 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 
-# Interne Arbeitsunterlagen bleiben lokal (oeffentliches Repo).
+# Local working files
 docs/*
 !docs/logo/

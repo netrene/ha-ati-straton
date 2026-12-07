@@ -1,6 +1,6 @@
 {
   "domain": "ati_straton",
-  "name": "ATI Straton Flex",
+  "name": "ATI Straton Pro & Flex",
   "codeowners": ["@netrene"],
   "config_flow": true,
   "dependencies": ["http", "websocket_api", "frontend"],
@@ -9,5 +9,5 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/netrene/ha-ati-straton/issues",
   "requirements": [],
-  "version": "0.24.1"
+  "version": "0.25.0"
 }

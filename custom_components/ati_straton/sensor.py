@@ -1,4 +1,4 @@
-"""Sensor platform for ATI Straton Flex."""
+"""Sensor platform for ATI Straton Pro & Flex."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from .coordinator import (
     PAR_WARN,
     ATIStratonCoordinator,
     current_timeline_value,
+    lamp_timezone,
     first_present,
     ms_timestamp,
     next_timeline_change,
@@ -416,14 +417,18 @@ class ATIStratonTimelineIntensitySensor(ATIStratonEntity, SensorEntity):
         name = _timeline_slug(coordinator, timeline_id)
         super().__init__(coordinator, f"group_{name}_intensity")
         self._attr_name = (
-            f"{_timeline_name(coordinator, timeline_id)} geplante Intensitaet"
+            f"{_timeline_name(coordinator, timeline_id)} geplante Intensität"
         )
 
     @property
     def native_value(self) -> float | None:
         """Return current scheduled group intensity."""
         timeline = self._timeline
-        return current_timeline_value(timeline) if timeline else None
+        if not timeline:
+            return None
+        return current_timeline_value(
+            timeline, lamp_timezone(self.coordinator.data.timeinfo)
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -452,14 +457,20 @@ class ATIStratonTimelineNextChangeSensor(ATIStratonEntity, SensorEntity):
         name = _timeline_slug(coordinator, timeline_id)
         super().__init__(coordinator, f"group_{name}_next_change")
         self._attr_name = (
-            f"{_timeline_name(coordinator, timeline_id)} naechster Wechsel"
+            f"{_timeline_name(coordinator, timeline_id)} nächster Wechsel"
         )
 
     @property
     def native_value(self) -> str | None:
         """Return next change as HH:MM:SS."""
         timeline = self._timeline
-        next_change = next_timeline_change(timeline) if timeline else None
+        next_change = (
+            next_timeline_change(
+                timeline, lamp_timezone(self.coordinator.data.timeinfo)
+            )
+            if timeline
+            else None
+        )
         return next_change.isoformat() if next_change else None
 
     @property

@@ -1,4 +1,4 @@
-"""Async API client for ATI Straton Flex lamps."""
+"""Async API client for ATI Straton Pro & Flex lamps."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ class ATIStratonResponseError(ATIStratonApiError):
 
 
 class ATIStratonApiClient:
-    """Small local HTTP client for the ATI Straton Flex web API."""
+    """Small local HTTP client for the ATI Straton Pro & Flex web API."""
 
     def __init__(
         self,
@@ -156,7 +156,7 @@ class ATIStratonApiClient:
 
         The answer works from either side — the master lists the slave and vice
         versa — but it can also come back as an error object
-        (``{"success": false, …}``, seen on 3.0.4) instead of a list. That is not
+        (``{"success": false, …}``, e.g. on firmware 3.0.4) instead of a list. That is not
         a connection problem: only the enrichment is missing, the topology still
         stands from ``timelines[].spots``. So we return an empty list instead of
         failing the whole update.
@@ -204,7 +204,7 @@ class ATIStratonApiClient:
     async def get_translations(self, language: str) -> dict[str, str]:
         """Return the lamp's own text table (template titles are keys into it).
 
-        Read at runtime so no vendor text has to ship with the integration.
+        Read at runtime, so template titles appear in the lamp's own wording and language.
         Falls back to an empty table; unknown keys are then shown as they are.
         """
         try:
@@ -228,7 +228,7 @@ class ATIStratonApiClient:
         """Make sections blink so the user can tell which one is which.
 
         Takes the device-internal spot ``_id`` (not the externalId). Sent to the
-        master it also reaches a slave's section (confirmed at the device).
+        master it also reaches a slave's section.
         Deliberately **not** behind the write guard: it changes nothing on the
         lamp, writes no flash, and is over in seconds — while being useless if
         it only worked with write access enabled.
@@ -266,7 +266,7 @@ class ATIStratonApiClient:
     ) -> dict[str, Any]:
         """Persist the full program permanently (the SAVE action).
 
-        Verified from the web app: ``PUT /api/data`` with body
+        ``PUT /api/data`` with body
         ``{timelines, spots, colors}`` → response ``{lines, spots, colors}``.
         This is a read-modify-write of the whole program; ``spots`` are passed
         back opaque (full objects). Each call is a flash write — callers must

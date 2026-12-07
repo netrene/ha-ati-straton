@@ -16,8 +16,6 @@ nothing to flash. That is why it does not hang off the save path (``PUT
 /api/data``) and is not behind the write guard. The flip side is that a lamp
 left in preview stays there — so every exit path sends ``preview-stop``, and an
 idle timeout stops it on its own if the browser simply goes away.
-
-Blueprint: ``../ati-straton-app/.../net/StratonLive.kt``.
 """
 
 from __future__ import annotations
@@ -188,7 +186,7 @@ class ATIStratonLive:
 
 
 def _preview_color(palette: dict[str, Any]) -> dict[str, Any]:
-    """Shorten a palette the way ``_getColorForPreview`` does: id and channels."""
+    """Reduce a palette to what the preview needs: its id and channel values."""
     values = []
     for channel in palette.get("values", []):
         if not isinstance(channel, dict):

@@ -1,4 +1,4 @@
-"""The ATI Straton Flex integration."""
+"""The ATI Straton Pro & Flex integration."""
 
 from __future__ import annotations
 
@@ -7,11 +7,15 @@ from datetime import timedelta
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryError
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryError,
+    ConfigEntryNotReady,
+)
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import ATIStratonApiClient
+from .api import ATIStratonApiClient, ATIStratonApiError, ATIStratonAuthError
 from .const import (
     CONF_SCAN_INTERVAL,
     CONF_WRITE_ENABLED,
@@ -41,7 +45,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     client = ATIStratonApiClient(
         async_get_clientsession(hass), entry.data, write_enabled=write_enabled
     )
-    await client.login()
+    try:
+        await client.login()
+    except ATIStratonAuthError as err:
+        raise ConfigEntryAuthFailed(str(err)) from err
+    except ATIStratonApiError as err:
+        # Lamp offline or busy at startup: let Home Assistant retry later.
+        raise ConfigEntryNotReady(str(err)) from err
     coordinator = ATIStratonCoordinator(hass, entry, client)
     scan_interval = entry.options.get(
         CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_SECONDS

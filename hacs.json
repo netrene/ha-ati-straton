@@ -1,6 +1,6 @@
 {
-  "name": "ATI Straton Flex",
+  "name": "ATI Straton Pro & Flex",
   "render_readme": true,
   "domains": ["ati_straton"],
-  "homeassistant": "2024.6.0"
+  "homeassistant": "2024.12.0"
 }

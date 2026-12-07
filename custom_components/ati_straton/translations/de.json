@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "ATI Straton Flex",
+        "title": "ATI Straton Pro & Flex",
         "description": "Wähle eine im Netz gefundene Leuchte ({found} gefunden) oder gib ihre Adresse ein. Arbeiten mehrere Leuchten zusammen, die Master-Leuchte wählen. Hinweis: Die Leuchte erlaubt nur eine Anmeldung gleichzeitig — Home Assistant, die ATI-Weboberfläche und Apps sperren sich gegenseitig aus.",
         "data": {
           "host": "Leuchte (Adresse)",
@@ -11,8 +11,8 @@
         }
       },
       "reauth_confirm": {
-        "title": "ATI Straton Flex erneut authentifizieren",
-        "description": "Zugangsdaten fuer die ATI Straton Flex unter {host} aktualisieren.",
+        "title": "ATI Straton Pro & Flex erneut authentifizieren",
+        "description": "Zugangsdaten für die Leuchte unter {host} aktualisieren.",
         "data": {
           "username": "Benutzername",
           "password": "Passwort"
@@ -21,25 +21,24 @@
     },
     "error": {
       "cannot_connect": "Verbindung fehlgeschlagen",
-      "invalid_auth": "Ungueltige Zugangsdaten",
+      "invalid_auth": "Ungültige Zugangsdaten",
       "invalid_response": "Unerwartete Antwort der Leuchte",
       "unknown": "Unerwarteter Fehler"
     },
     "abort": {
       "already_configured": "Diese Leuchte ist bereits eingerichtet",
-      "reauth_entry_missing": "Der Konfigurationseintrag ist nicht mehr verfuegbar",
+      "reauth_entry_missing": "Der Konfigurationseintrag ist nicht mehr verfügbar",
       "reauth_successful": "Die erneute Authentifizierung war erfolgreich"
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "ATI Straton Flex Optionen",
-        "description": "Schreibzugriff ist standardmaessig aus. Erst aktivieren, wenn das Setup geprueft ist - Schreibvorgaenge gehen an reale Riff-Hardware und jedes Speichern ist ein Flash-Write.",
+        "title": "ATI Straton Pro & Flex Optionen",
+        "description": "Schreibzugriff ist standardmässig aus. Erst aktivieren, wenn das Setup geprüft ist - Schreibvorgänge gehen an reale Riff-Hardware und jedes Speichern ist ein Flash-Write.",
         "data": {
           "write_enabled": "Schreibzugriff aktivieren (Steuerung)",
-          "scan_interval": "Abfrageintervall (Sekunden)",
-          "auto_save": "Aenderungen dauerhaft in der Leuchte speichern"
+          "scan_interval": "Abfrageintervall (Sekunden)"
         }
       }
     }
@@ -61,7 +60,7 @@
     },
     "sensor": {
       "device_type": {
-        "name": "Geraetetyp"
+        "name": "Gerätetyp"
       },
       "firmware_version": {
         "name": "Firmware-Version"
@@ -85,7 +84,7 @@
         "name": "ADC"
       },
       "estimated_power": {
-        "name": "Geschaetzte Leistung"
+        "name": "Geschätzte Leistung"
       },
       "program_groups": {
         "name": "Programmgruppen"
@@ -97,10 +96,10 @@
         "name": "Letzte Aktualisierung"
       },
       "timeline_intensity": {
-        "name": "Geplante Intensitaet"
+        "name": "Geplante Intensität"
       },
       "timeline_next_change": {
-        "name": "Naechster Wechsel"
+        "name": "Nächster Wechsel"
       }
     }
   },

@@ -1,4 +1,4 @@
-"""Diagnostics support for ATI Straton Flex."""
+"""Diagnostics support for ATI Straton Pro & Flex."""
 
 from __future__ import annotations
 

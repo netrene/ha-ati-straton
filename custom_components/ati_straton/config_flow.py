@@ -1,4 +1,4 @@
-"""Config flow for ATI Straton Flex."""
+"""Config flow for ATI Straton Pro & Flex."""
 
 from __future__ import annotations
 
@@ -19,14 +19,12 @@ from .api import (
 )
 from .discovery import async_find_lamps
 from .const import (
-    CONF_AUTO_SAVE,
     CONF_HOST,
     CONF_LAMP_KIND,
     CONF_PASSWORD,
     CONF_SCAN_INTERVAL,
     CONF_USERNAME,
     CONF_WRITE_ENABLED,
-    DEFAULT_AUTO_SAVE,
     DEFAULT_NAME,
     DEFAULT_SCAN_INTERVAL_SECONDS,
     DEFAULT_WRITE_ENABLED,
@@ -46,7 +44,7 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
 
 
 class ATIStratonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for ATI Straton Flex."""
+    """Handle a config flow for ATI Straton Pro & Flex."""
 
     VERSION = 1
 
@@ -197,6 +195,9 @@ class ATIStratonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 }
             ),
             errors=errors,
+            description_placeholders={
+                "host": str(entry.data.get(CONF_HOST, DEFAULT_NAME))
+            },
         )
 
 
@@ -206,7 +207,7 @@ class ATIStratonOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
-        """Manage write access, polling interval and auto-save."""
+        """Manage write access and polling interval."""
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
 
@@ -223,10 +224,6 @@ class ATIStratonOptionsFlow(config_entries.OptionsFlow):
                         CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_SECONDS
                     ),
                 ): vol.All(vol.Coerce(int), vol.Range(min=10, max=600)),
-                vol.Required(
-                    CONF_AUTO_SAVE,
-                    default=options.get(CONF_AUTO_SAVE, DEFAULT_AUTO_SAVE),
-                ): bool,
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)

@@ -1,8 +1,8 @@
 // ATI Straton — cockpit panel.
 // Live data via the `ati_straton/program/list` websocket command.
-// The curve editor edits a LOCAL working copy only; persisting to the lamp
-// (Save) is gated and not wired yet (R2 — needs write access + program/save).
-// Design adapted from the app-session mockup (aqua cockpit, theme-aware).
+// The curve editor edits a local working copy. Save sends it with the
+// `ati_straton/program/save` websocket command, which only writes when write
+// access is enabled in the integration options.
 
 const CHANNEL_COLORS = {
   UV: "#7c4dff", V: "#a341e0", RB: "#2f5bff", B: "#1e9bf0",
@@ -11,7 +11,7 @@ const CHANNEL_COLORS = {
 // Sections come from the backend per lamp (count derived from the model), so a
 // Flex 51 shows one and a Pro 204 four. Never hardcode group names here — the
 // group a section is wired to can change, its index cannot.
-// Curve templates: normalized [time 0..1, value %]. Adapted from the app mockup.
+// Curve templates: normalized [time 0..1, value %].
 const TPL = {
   plateau: [[0, 0], [0.1, 30], [0.2, 60], [0.82, 60], [0.91, 30], [1, 0]],
   bolus: [[0, 0], [0.02, 72], [0.19, 72], [0.2, 60], [0.46, 60], [0.54, 50], [0.63, 39], [0.72, 27], [0.81, 12], [1, 0]],
@@ -19,7 +19,7 @@ const TPL = {
   sunrise: [[0, 0], [0.08, 10], [0.15, 25], [0.23, 45], [0.31, 60], [0.69, 60], [0.85, 30], [1, 0]],
   natur: [[0, 0], [0.16, 25], [0.32, 50], [0.44, 65], [0.52, 68], [0.6, 60], [0.76, 45], [0.92, 20], [1, 0]],
 };
-// Snapping steps (editor-ui-spec.md §10). On a finger the snap is worth more
+// Snapping steps. On a finger the snap is worth more
 // than with a mouse — the imprecise touch lands on 14:00 instead of 14:03.
 const GRIDS = {
   frei: { label: "frei", t: 0, v: 0 },
@@ -92,7 +92,7 @@ function waveColor(nm) {
 }
 
 /**
- * Straton app symbol (docs/logo/HANDOFF.md, variant 6a).
+ * Straton logo (see docs/logo/).
  *
  * The mark lays both core motifs on top of each other: the LED panel as a 5×5
  * dot field, and the day curve as the pattern lit inside it. Five dots glow and
@@ -104,12 +104,12 @@ function waveColor(nm) {
  * blur; no gradient, no glow, no shadow.
  *
  * Deliberately the *icon* variant with its own surface, not the bare mark: on a
- * light ground the handoff turns the white plateau dots to ink, because white
+ * light ground the logo spec turns the white plateau dots to ink, because white
  * would vanish there. With its own dark surface that cannot happen, so one
  * variant serves every theme — which matters because the panel follows the Home
  * Assistant theme, and `prefers-color-scheme` does not reliably track that.
  *
- * Rendered at 48 px: below that the handoff drops the field (32 px → four dots,
+ * Rendered at 48 px: below that the logo spec drops the field (32 px → four dots,
  * 24 px → three), and the faint dots would fall under a pixel.
  */
 const LOGO_ICON = `
@@ -128,7 +128,7 @@ const LOGO_ICON = `
     <circle cx="44" cy="20" r="4.6" class="lg-plateau lg-4"/>
     <circle cx="56" cy="32" r="4.6" class="lg-fall lg-5"/>
   </svg>`;
-// Housing dimensions in cm (docs/modelle.md). A section is the same ~47×16 cm
+// Housing dimensions in cm. A section is the same ~47×16 cm
 // module on both ranges — the Flex lines them up lengthwise, the Pro stands
 // them side by side. Everything is drawn from these three numbers, so there are
 // no vendor images involved and sections can be coloured and tapped.
@@ -147,7 +147,7 @@ const TPL_META = [
   ["sunrise", "Langer Sonnenaufgang", "Sehr langsamer Start, dann Hauptphase. LPS."],
   ["natur", "Natürlich", "Langsam rauf, breites Mittag, sanft runter."],
 ];
-// The lamp calls the cyan channel "LC" internally; the ATI UI shows it as "C".
+// Palettes use the key "LC" for the cyan channel; the panel shows it as "C".
 const channelLabel = (name) => (name === "LC" ? "C" : name);
 
 class ATIStratonProgramPanel extends HTMLElement {
@@ -184,13 +184,13 @@ class ATIStratonProgramPanel extends HTMLElement {
     // Selection: ONE source. `_sel` is the anchor (-1 = nothing selected, which
     // deliberately is not 0 — otherwise the first point is selected without
     // anyone selecting it). `_selection` holds the picked indices; everything
-    // else is a read view on these two (editor-ui-spec.md §7).
+    // else is a read view on these two.
     this._selection = new Set();
     this._multi = false; // multi-select mode
     this._grid = "frei"; // snapping, see GRIDS
-    this._origin = null; // origins of a running group move (§8)
+    this._origin = null; // origins of a running group move
     this._delta = { t: 0, v: 0 }; // total delta from those origins
-    this._history = []; // undo stack, depth HISTORY_DEPTH (§11)
+    this._history = []; // undo stack, depth HISTORY_DEPTH
     // Overall intensity: value = target > 0 ? base * target / maxBase : 0
     // The slider is NOT a factor — it is the target PEAK. It therefore sits at
     // 60 % when the curve peaks at 60 %, and pulling it to 80 % scales up.
@@ -285,7 +285,7 @@ class ATIStratonProgramPanel extends HTMLElement {
   }
   _clearSelection() {
     // Falls back to the anchor, not to "nothing" — otherwise the point one was
-    // just editing disappears from the editor (§7).
+    // just editing disappears from the editor.
     this._multi = false;
     this._selection = new Set(this._sel >= 0 ? [this._sel] : []);
     this._endGroupDrag();
@@ -387,13 +387,13 @@ class ATIStratonProgramPanel extends HTMLElement {
     this._dirty = false;
     this._intBase = null;
   }
-  // ---- grid / snapping (§10) ----
+  // ---- grid / snapping ----
   _gridT() { const g = GRIDS[this._grid]; return g ? g.t : 0; }
   _gridV() { const g = GRIDS[this._grid]; return g ? g.v : 0; }
   _snapT(v) { const s = this._gridT(); return s ? Math.round(v / s) * s : v; }
   _snapV(v) { const s = this._gridV(); return s ? Math.round(v / s) * s : v; }
 
-  // ---- history (§11): depth 40, remembers every group it touched ----
+  // ---- history: depth 40, remembers every group it touched ----
   _snapshot() {
     if (!this._edit) return;
     this._touch(); // any edit invalidates the intensity snapshot
@@ -446,7 +446,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     this._render();
   }
 
-  // ---- group move (§8): delta from the ORIGIN, never incremental ----
+  // ---- group move: delta from the ORIGIN, never incremental ----
   _beginGroupDrag() {
     if (this._origin) return;
     const nodes = this._editNodes();
@@ -736,7 +736,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     }
   }
 
-  /** Delete every picked point — the locked day edges stay (§11). */
+  /** Delete every picked point — the locked day edges stay. */
   _deleteSelected() {
     const nodes = this._editNodes();
     const doomed = [...this._selection]
@@ -820,11 +820,11 @@ class ATIStratonProgramPanel extends HTMLElement {
   }
 
   /**
-   * Scale drawing of one lamp (§13) — sections in their group's colour, an LED
+   * Scale drawing of one lamp — sections in their group's colour, an LED
    * dot grid, the section number on a dark disc, and a cable stub at section 1.
    *
    * The stub is the point of the whole thing: on a Flex, section 1 sits on the
-   * cable side (confirmed at the device), so the user can map the numbering
+   * cable side, so the user can map the numbering
    * onto the tank without trying it out.
    */
   _lampGraphic(lamp, program) {
@@ -1449,7 +1449,7 @@ class ATIStratonProgramPanel extends HTMLElement {
     const hud = r.querySelector(".hud"); if (hud && !this._selNode()) hud.innerHTML = this._spectrumPanel();
   }
 
-  /** Footer of the selection mode (§7) — multi-select must not depend on a mouse. */
+  /** Footer of the selection mode — multi-select must not depend on a mouse. */
   _selectionBar() {
     const n = this._selection.size;
     if (!this._multi) {
@@ -1475,7 +1475,7 @@ class ATIStratonProgramPanel extends HTMLElement {
   }
 
   /**
-   * Floating pad over the curve, only while several points are picked (§9).
+   * Floating pad over the curve, only while several points are picked.
    * The touch counterpart to precise dragging: a finger does not hit 5 %,
    * four arrows do.
    */
@@ -1604,7 +1604,7 @@ class ATIStratonProgramPanel extends HTMLElement {
   }
 
   /**
-   * Spectrum with real numbers (§6). Two states, told apart by the header:
+   * Spectrum with real numbers. Two states, told apart by the header:
    * a selected point shows *its* spectrum, otherwise the live output.
    *
    * No channel values come over the socket — only temperatures and intensity
@@ -2089,11 +2089,11 @@ class ATIStratonProgramPanel extends HTMLElement {
         --good: var(--success-color, #2e9e4f);
         --warn: var(--warning-color, #c9761a);
         --crit: var(--error-color, #d64545);
-        display: block; min-height: 100vh; background: var(--bg); color: var(--text);
+        display: flex; flex-direction: column; min-height: 100vh; background: var(--bg); color: var(--text);
         font-family: var(--paper-font-body1_-_font-family, system-ui, sans-serif);
       }
       * { box-sizing: border-box; }
-      .wrap { width: min(1440px, calc(100vw - 24px)); margin: 0 auto; padding: 20px 0 120px; display: flex; flex-direction: column; gap: 14px; }
+      .wrap { flex: 1 0 auto; width: min(1440px, calc(100% - 24px)); margin: 0 auto; padding: 20px 0 120px; display: flex; flex-direction: column; gap: 14px; }
       .menu { position: fixed; top: 8px; left: 8px; z-index: 3; width: 44px; height: 44px; display: none; place-items: center; border: 0; background: transparent; color: var(--text); cursor: pointer; }
       .menu-icon, .menu-icon::before, .menu-icon::after { display: block; width: 20px; height: 2px; border-radius: 9px; background: currentColor; position: relative; }
       .menu-icon::before, .menu-icon::after { content: ""; position: absolute; left: 0; } .menu-icon::before { top: -6px; } .menu-icon::after { top: 6px; }
@@ -2101,7 +2101,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       .id { display: flex; align-items: center; gap: 12px; min-width: 0; }
       /* App symbol — flat by design: no gradient, no glow, no shadow. The tile
          brings its own surface, so it reads on a light and a dark theme alike.
-         At 40 px the nine dots are still legible; below 32 px the handoff calls
+         At 40 px the nine dots are still legible; below 32 px the logo spec calls
          for the three-dot version instead. */
       .glyph { width: 48px; height: 48px; flex: 0 0 auto; display: grid; place-items: center; }
       .glyph svg { width: 48px; height: 48px; display: block; }
@@ -2113,7 +2113,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       .lg-fall { fill: #43D1E1; }
       /* The five curve dots light up in the order of the run — rise, climb,
          plateau, fall. Only they move; the field stays untouched, as the
-         handoff asks. Runs once when the panel opens (see _header). */
+         logo spec asks. Runs once when the panel opens (see _header). */
       .lg-anim .lg-1, .lg-anim .lg-2, .lg-anim .lg-3, .lg-anim .lg-4, .lg-anim .lg-5 {
         animation: lg-on .28s ease-out both;
       }
@@ -2154,7 +2154,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       .row-val { font-family: ui-monospace, monospace; font-weight: 650; } .row-val.off { color: var(--muted); }
       .row-sub { margin-top: 3px; font-size: 12px; color: var(--muted); }
       .bar { margin-top: 8px; height: 8px; border-radius: 99px; background: var(--card2); border: 1px solid var(--border); overflow: hidden; }
-      .fill { height: 100%; background: var(--acc); }
+      .fill { display: block; height: 100%; background: var(--acc); }
       .swatch { width: 34px; height: 34px; border-radius: 9px; flex: 0 0 auto; border: 1px solid var(--border); }
       .dot { width: 14px; height: 14px; border-radius: 50%; flex: 0 0 auto; border: 1px solid var(--border); }
       .chip { flex: 0 0 auto; font-size: 11px; font-weight: 700; padding: 4px 9px; border-radius: 999px; background: var(--card2); color: var(--muted); }
@@ -2191,7 +2191,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       .ring { fill: none; stroke: var(--text); stroke-width: 1.5; opacity: .55; }
       .ring.anchor { stroke: var(--acc); stroke-width: 2; opacity: .9; }
       .curve { position: relative; }
-      /* arrow pad floats over the curve, centred (§9) */
+      /* arrow pad floats over the curve, centred */
       .arrowpad { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); z-index: 2;
         display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 10px;
         border-radius: 13px; border: 1px solid var(--border); background: color-mix(in srgb, var(--card) 82%, transparent);
@@ -2206,7 +2206,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       .selbar.on { background: var(--acc-soft); }
       .selbar .spacer { flex: 1 1 auto; }
       .selcount { font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
-      /* spectrum: value above, bar, channel below (§6) */
+      /* spectrum: value above, bar, channel below */
       .sp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
       .sp-state { font-size: 12px; font-weight: 700; letter-spacing: .6px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
       .sp-state.live { color: var(--good); }
@@ -2225,7 +2225,7 @@ class ATIStratonProgramPanel extends HTMLElement {
       .pv-txt { font-size: 12.5px; color: var(--muted); flex: 1 1 200px; }
       .pv-txt b { color: var(--text); font-variant-numeric: tabular-nums; }
       .pv-slider { flex: 1 1 100%; accent-color: var(--acc); }
-      /* lamp graphic (§13): drawn from the model's measurements, no photos */
+      /* lamp graphic: drawn from the model's measurements, no photos */
       .lampfig { margin: 0 0 12px; }
       .lampsvg { display: block; width: 100%; max-width: 560px; height: auto; }
       .housing { fill: var(--card2); stroke: var(--border-strong); stroke-width: 1; }
@@ -2353,7 +2353,7 @@ class ATIStratonProgramPanel extends HTMLElement {
         color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent);
         border: 1px solid color-mix(in srgb, var(--warn) 38%, transparent); }
       .plan-btns { display: flex; justify-content: flex-end; gap: 10px; }
-      .savebar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 16px; width: min(1080px, calc(100vw - 24px)); z-index: 5; }
+      .savebar { position: sticky; bottom: 16px; width: min(1080px, calc(100% - 24px)); margin: -104px auto 16px; z-index: 5; }
       .sb-inner { display: flex; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 8px 30px rgba(0,0,0,.25); padding: 10px 12px 10px 16px; }
       .sb-t { flex: 1; font-size: 13px; font-weight: 650; } .sb-t span { display: block; font-size: 11.5px; color: var(--muted); font-weight: 500; }
     `;

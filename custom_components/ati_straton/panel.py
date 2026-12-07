@@ -1,4 +1,4 @@
-"""Frontend panel and websocket API for ATI Straton Flex programs."""
+"""Frontend panel and websocket API for ATI Straton Pro & Flex programs."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from .coordinator import (
     PAR_WARN,
     ATIStratonCoordinator,
     current_timeline_value,
+    lamp_timezone,
     first_present,
     next_timeline_change,
 )
@@ -28,7 +29,7 @@ PANEL_COMPONENT_NAME = "ati-straton-program-panel"
 PANEL_ICON = "mdi:chart-bell-curve"
 PANEL_TITLE = "ATI Straton"
 # Bump on every panel.js change to bust the browser cache and re-register.
-PANEL_VERSION = "0.24.1"
+PANEL_VERSION = "0.25.0"
 PANEL_FILE = "frontend/panel.js"
 PANEL_MODULE_URL = f"/ati_straton/panel-{PANEL_VERSION}.js"
 
@@ -103,6 +104,7 @@ def async_unload_panel_if_unused(hass: HomeAssistant) -> None:
     data.pop(PANEL_REGISTERED_VERSION, None)
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): WS_PROGRAM_LIST})
 @websocket_api.async_response
 async def websocket_program_list(
@@ -120,6 +122,7 @@ async def websocket_program_list(
     connection.send_result(msg["id"], {"programs": programs})
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_PROGRAM_SAVE,
@@ -173,6 +176,7 @@ async def websocket_program_save(
     connection.send_result(msg["id"], {"ok": True, **report})
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_PROGRAM_BACKUP,
@@ -206,6 +210,7 @@ async def websocket_program_backup(
     )
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_SPOT_INDICATE,
@@ -232,6 +237,7 @@ async def websocket_spot_indicate(
     connection.send_result(msg["id"], {"ok": True})
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_PREVIEW,
@@ -347,6 +353,7 @@ def _resolve_presetting(preset: dict[str, Any], texts: dict[str, str]) -> dict[s
     }
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_PRESETTINGS_LIST,
@@ -383,6 +390,7 @@ async def websocket_presettings_list(
     )
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): WS_PRESETTINGS_LOAD,
@@ -567,8 +575,7 @@ def _diff_nodes(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[st
 def _unassigned_sections(data: Any) -> list[str]:
     """Return populated sections that no group claims.
 
-    The lamp rejects such a program with ERROR_UNASSIGNED_SPOTS — and only at
-    the very end. Checked here *before* sending. ``enabled`` is the right field;
+    The lamp rejects such a program with ERROR_UNASSIGNED_SPOTS. Checked here *before* sending. ``enabled`` is the right field;
     ``online`` would count the unpopulated fourth slot as populated.
     """
     assigned = {
@@ -764,14 +771,19 @@ def _program_payload(entry_id: str, coordinator: ATIStratonCoordinator) -> dict[
         "lamps": _lamps_payload(data),
         "spots": [_spot_payload(spot) for spot in data.spots],
         "colors": [_color_payload(color) for color in data.colors],
-        "timelines": [_timeline_payload(timeline) for timeline in data.timelines],
+        "timelines": [
+            _timeline_payload(timeline, lamp_timezone(data.timeinfo))
+            for timeline in data.timelines
+        ],
         "last_successful_refresh": coordinator.last_successful_refresh.isoformat()
         if coordinator.last_successful_refresh
         else None,
     }
 
 
-def _timeline_payload(timeline: dict[str, Any]) -> dict[str, Any]:
+def _timeline_payload(
+    timeline: dict[str, Any], tz_name: str | None = None
+) -> dict[str, Any]:
     """Return a timeline payload for the frontend."""
     return {
         "id": timeline.get("_id"),
@@ -780,8 +792,8 @@ def _timeline_payload(timeline: dict[str, Any]) -> dict[str, Any]:
         "active": timeline.get("active"),
         "linecolor": timeline.get("linecolor"),
         "spot_addresses": timeline.get("spotAddresses", []),
-        "current_intensity": current_timeline_value(timeline),
-        "next_change": _time_to_text(next_timeline_change(timeline)),
+        "current_intensity": current_timeline_value(timeline, tz_name),
+        "next_change": _time_to_text(next_timeline_change(timeline, tz_name)),
         "spots": [
             _spot_ref_payload(spot)
             for spot in timeline.get("spots", [])
@@ -866,11 +878,7 @@ def _color_payload(color: dict[str, Any]) -> dict[str, Any]:
 
 
 def _timezone_name(timeinfo: dict[str, Any]) -> str | None:
-    timezone = timeinfo.get("timezone")
-    if isinstance(timezone, dict):
-        value = timezone.get("name")
-        return str(value) if value not in (None, "") else None
-    return None
+    return lamp_timezone(timeinfo)
 
 
 def _lamps_payload(data: Any) -> list[dict[str, Any]]:

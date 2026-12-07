@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "ATI Straton Flex",
+        "title": "ATI Straton Pro & Flex",
         "description": "Pick a lamp found on your network ({found} found) or type its address. If several lamps work together, choose the master. Note: the lamp allows only one login at a time — Home Assistant, the ATI web interface and apps lock each other out.",
         "data": {
           "host": "Lamp (address)",
@@ -11,8 +11,8 @@
         }
       },
       "reauth_confirm": {
-        "title": "Reauthenticate ATI Straton Flex",
-        "description": "Update the credentials for the ATI Straton Flex at {host}.",
+        "title": "Reauthenticate ATI Straton Pro & Flex",
+        "description": "Update the credentials for the lamp at {host}.",
         "data": {
           "username": "Username",
           "password": "Password"
@@ -34,12 +34,11 @@
   "options": {
     "step": {
       "init": {
-        "title": "ATI Straton Flex options",
+        "title": "ATI Straton Pro & Flex options",
         "description": "Write access is off by default. Only enable it once the setup is verified — writes go to real reef hardware and each save is a flash write.",
         "data": {
           "write_enabled": "Enable write access (control)",
-          "scan_interval": "Polling interval (seconds)",
-          "auto_save": "Save changes permanently to the lamp"
+          "scan_interval": "Polling interval (seconds)"
         }
       }
     }

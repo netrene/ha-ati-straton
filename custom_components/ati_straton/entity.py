@@ -1,4 +1,4 @@
-"""Entity helpers for ATI Straton Flex."""
+"""Entity helpers for ATI Straton Pro & Flex."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def lamp_device_info(data: ATIStratonData, lamp_id: Any) -> DeviceInfo:
     inferred from which lamp we happen to be talking to.
     """
     lamp_id = str(lamp_id)
-    model = data.lamp_device_type(lamp_id) or "Straton Flex"
+    model = data.lamp_device_type(lamp_id) or "Straton"
     sw_version = data.lamp_sw_version(lamp_id)
     role = data.lamp_role(lamp_id)
 
@@ -68,8 +68,8 @@ class ATIStratonEntity(CoordinatorEntity[ATIStratonCoordinator]):
         return {
             "identifiers": {(DOMAIN, str(self.coordinator.entry.entry_id))},
             "manufacturer": MANUFACTURER,
-            "model": "Straton Flex",
-            "name": "ATI Straton Flex",
+            "model": "Straton",
+            "name": "ATI Straton",
         }
 
 

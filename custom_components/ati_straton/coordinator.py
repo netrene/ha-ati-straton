@@ -1,4 +1,4 @@
-"""Data coordinator for ATI Straton Flex lamps."""
+"""Data coordinator for ATI Straton Pro & Flex lamps."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import ATIStratonApiClient, ATIStratonApiError, ATIStratonAuthError
 from .const import DEFAULT_SCAN_INTERVAL, DOMAIN
@@ -64,8 +65,8 @@ class ATIStratonData:
 
         Source of truth is ``GET /api/info.isMaster`` — the firmware assigns the
         role and only reports it. Never infer it from "this is the lamp we talk
-        to": connecting to the slave returns ``isMaster: false`` (verified at the
-        device 2026-07-26). Returns None when the field is missing.
+        to": connecting to the slave returns ``isMaster: false``.
+        Returns None when the field is missing.
         """
         value = self.info.get("isMaster")
         return bool(value) if isinstance(value, bool) else None
@@ -76,8 +77,8 @@ class ATIStratonData:
 
         Derived from the full spot objects in ``timelines[].spots`` — the master
         aggregates every linked lamp there. ``/api/devices`` is only used to fill
-        gaps because it may return an error object instead of a list (seen on
-        3.0.4); the topology still stands without it.
+        gaps because it may return an error object instead of a list (e.g. on
+        firmware 3.0.4); the topology still stands without it.
         """
         serials: list[str] = []
         local = self.device_id
@@ -252,7 +253,7 @@ class ATIStratonData:
         """Return PAR at one depth: watts × depth factor × damping.
 
         Above 50 % load the output is damped linearly, down to 90 % at full
-        load — without it bright programs would read consistently too high.
+        load.
         """
         watts = self.estimated_watts
         if watts is None or factor is None:
@@ -369,15 +370,14 @@ class ATIStratonCoordinator(DataUpdateCoordinator[ATIStratonData]):
         ``GET /api/spots`` never reports the real assignment, and the lamp
         rebuilds it from ``timelines[].spots``, which wins. Do not "fix" those
         nulls by filling in guessed values — that silently rewires sections.
-        Open point for mixed G1/G2 setups (not verified at a device): GET
-        /api/colors is reportedly filtered to the channels of the *connected*
-        lamp. With a G2 as the lamp we talk to, the UV values of every palette
-        would be missing from what we read — and therefore from what we write
-        back, which a G1 in the same group would lose. Irrelevant for two G1.
+        Open point for mixed G1/G2 setups: GET /api/colors may be limited to
+        the channels of the *connected* lamp. With a G2 as the lamp we talk to,
+        the UV values of every palette would then be missing from what we read
+        — and therefore from what we write back, which a G1 in the same group
+        would lose. Setups with only G1 lamps are not affected.
         Assigning sections means maintaining *both* lists (object inside its
         group's ``spots`` **and** a matching ``_timelineId``); until the
-        integration offers that, leave it alone. Verified at the device
-        2026-07-26, see docs/api-write.md.
+        integration offers that, leave it alone.
         """
         data = self.data
         # `colors` is only passed when a loaded template brought palettes the
@@ -407,12 +407,12 @@ def external_device_id(value: Any) -> str | None:
 
 
 # Watts per ADC step (≈ 1 / 5.33).
-WATTS_PER_ADC = 0.00025 / 8 * 24 / 0.004
+WATTS_PER_ADC = 0.1875
 # PAR values from here on are flagged as high.
 PAR_WARN = 600
 
 # One section carries 51 LEDs on every model, so the number in deviceType
-# ("Straton Flex 153") divided by 51 gives the section count. See docs/modelle.md.
+# ("Straton Flex 153") divided by 51 gives the section count.
 LEDS_PER_SECTION = 51
 
 
@@ -430,8 +430,8 @@ def spot_section(value: Any) -> str | None:
     """Return the section label ("Sektion 1") for an ATI external ID.
 
     The index is a fixed property of the hardware; the *group* a section belongs
-    to is not (it can be reassigned). Section 1 sits on the cable side of a Flex
-    (confirmed at the device), which gives the user a physical anchor.
+    to is not (it can be reassigned). Section 1 sits on the cable side of a Flex,
+    which gives the user a physical anchor.
     """
     index = spot_index(value)
     return f"Sektion {index + 1}" if index is not None else None
@@ -457,10 +457,27 @@ def ms_timestamp(value: Any) -> datetime | None:
         return None
 
 
-def seconds_since_midnight(now: datetime | None = None) -> int:
-    """Return current seconds since local midnight."""
+def lamp_timezone(timeinfo: dict[str, Any] | None) -> str | None:
+    """Return the lamp's time zone name from ``/api/timeinfo``, if any."""
+    timezone = (timeinfo or {}).get("timezone")
+    if isinstance(timezone, dict):
+        value = timezone.get("name")
+        return str(value) if value not in (None, "") else None
+    return None
+
+
+def seconds_since_midnight(
+    now: datetime | None = None, tz_name: str | None = None
+) -> int:
+    """Return seconds since midnight in the lamp's time zone.
+
+    The lamp runs its program on its own clock, so its time zone wins. Falls
+    back to Home Assistant's time zone when the lamp reports none or an
+    unknown one.
+    """
     if now is None:
-        now = datetime.now()
+        tz = dt_util.get_time_zone(tz_name) if tz_name else None
+        now = dt_util.now(tz) if tz else dt_util.now()
     return now.hour * 3600 + now.minute * 60 + now.second
 
 
@@ -475,12 +492,14 @@ def seconds_to_time(value: Any) -> time | None:
     return time(seconds // 3600, (seconds % 3600) // 60, seconds % 60)
 
 
-def current_timeline_value(timeline: dict[str, Any]) -> float | None:
+def current_timeline_value(
+    timeline: dict[str, Any], tz_name: str | None = None
+) -> float | None:
     """Interpolate the current timeline intensity."""
     nodes = _sorted_nodes(timeline)
     if not nodes:
         return None
-    current_seconds = seconds_since_midnight()
+    current_seconds = seconds_since_midnight(tz_name=tz_name)
     previous = nodes[0]
     for node in nodes[1:]:
         node_time = _node_time(node)
@@ -501,9 +520,11 @@ def current_timeline_value(timeline: dict[str, Any]) -> float | None:
     return _node_value(nodes[-1])
 
 
-def next_timeline_change(timeline: dict[str, Any]) -> time | None:
+def next_timeline_change(
+    timeline: dict[str, Any], tz_name: str | None = None
+) -> time | None:
     """Return the next configured change time for a timeline."""
-    current_seconds = seconds_since_midnight()
+    current_seconds = seconds_since_midnight(tz_name=tz_name)
     for node in _sorted_nodes(timeline):
         node_time = _node_time(node)
         if node_time is not None and node_time > current_seconds:
