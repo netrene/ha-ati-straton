@@ -1087,7 +1087,19 @@ class ATIStratonProgramPanel extends HTMLElement {
         <div class="list">${groups || `<div class="row"><div class="row-main">Keine Gruppen</div></div>`}</div>
       </section>
       ${this._liveSpectrum(program)}
-      ${this._sektionen(program)}`;
+      ${this._sektionen(program)}
+      ${this._appHint()}`;
+  }
+
+  /** Discreet pointer to the companion app; language follows Home Assistant. */
+  _appHint() {
+    const de = String(this._hass?.language || "de").toLowerCase().startsWith("de");
+    const text = de
+      ? "Unterwegs, für die Straton X und für den Import fremder Programme gibt es die App Straton Advanced."
+      : "On the go, for the Straton X and for importing programs from other lights there is the Straton Advanced app.";
+    const more = de ? "Mehr erfahren" : "Learn more";
+    return `<p class="apphint">${this._esc(text)}
+      <a href="https://www.rene-zuch.ch/Software/StratonAdvanced/" target="_blank" rel="noopener">${more}</a></p>`;
   }
 
   /**
@@ -1340,7 +1352,8 @@ class ATIStratonProgramPanel extends HTMLElement {
         <p class="label" style="margin:16px 0 8px">Auf andere Gruppen übertragen</p>
         <p class="muted" style="margin:0 0 8px">Kopiert die Kurve von „${this._esc(timeline.name || "")}“ in die gewählten Gruppen.</p>
         <div class="gsel-groups">${targets}</div>
-        <button class="btn full" data-action="copy-apply" ${this._copyTargets.size ? "" : "disabled"}>Übertragen</button>` : ""}`;
+        <button class="btn full" data-action="copy-apply" ${this._copyTargets.size ? "" : "disabled"}>Übertragen</button>` : ""}
+      ${this._appHint()}`;
   }
 
   /** Copy the shown group's curve into the chosen groups (one undo step). */
@@ -2148,6 +2161,9 @@ class ATIStratonProgramPanel extends HTMLElement {
       .chip.ok { background: color-mix(in srgb, var(--good) 16%, transparent); color: var(--good); }
       .chip.off, .chip.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
       .muted { color: var(--muted); font-size: 12.5px; }
+      .apphint { margin: 18px 4px 6px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+      .apphint a { color: inherit; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
+      .apphint a:hover { color: var(--acc); }
       /* sektionen tiles */
       .lamps { display: flex; flex-direction: column; gap: 18px; }
       .lamp-head { display: flex; align-items: center; gap: 9px; font-size: 15px; }

@@ -71,6 +71,15 @@ The panel displays the daily light curve from `/api/timelines`:
 The panel is intentionally read-only. It does not call `PUT /api/data`, demo,
 preview, network, firmware, reboot, or reset endpoints.
 
+## Straton Advanced app
+
+On the go, for the Straton X and for importing programs from other lights there
+is the Straton Advanced app:
+<https://www.rene-zuch.ch/Software/StratonAdvanced/>
+
+Unterwegs, für die Straton X und für den Import fremder Programme gibt es die App
+Straton Advanced.
+
 ## Observed API endpoints
 
 Read-only endpoints used by this integration:
